@@ -1,0 +1,6 @@
+id_externo;investimento_codigo;tipo;data;ordem;quantidade;preco_unitario;valor_bruto;moeda;taxas;imposto_retido;data_imposto;pais_imposto;cambio_efetivo_brl;custo_baixado;observacoes
+buy-001;AAPL-US;COMPRA;2026-01-05;1;1.5;200;300.00;USD;0.00;0.00;;;;;Compra fracionaria
+div-001;AAPL-US;PROVENTO;2026-02-12;1;;;2.50;USD;0.00;0.75;2026-02-12;US;;;Distribuicao
+aplicacao-001;CDB-01;APLICACAO_CDB;2026-01-05;1;;;10000.00;BRL;0.00;0.00;;;;;Principal
+resgate-001;CDB-01;RESGATE_CDB;2026-06-30;1;;;1100.00;BRL;0.00;20.00;2026-06-30;BR;;1000.00;Principal separado do rendimento
+retirada-001;OUTRO-01;RETIRADA_OUTROS;2026-06-30;1;;;2000.00;BRL;0.00;0.00;;;;1500.00;Custo informado

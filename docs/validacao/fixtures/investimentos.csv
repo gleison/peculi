@@ -1,0 +1,4 @@
+codigo;nome;tipo;moeda;pais;bolsa;simbolo;categoria_codigo;metodo_avaliacao;emissor;data_contratacao;vencimento;indexador;percentual_indexador;taxa_anual
+AAPL-US;Apple Inc;STOCK;USD;US;NASDAQ;AAPL;EXT;COTACAO;;;;;;
+CDB-01;CDB exemplo;CDB;BRL;BR;;;RESERVA;ESTIMATIVA;Emissor exemplo;2026-01-05;2027-01-05;CDI;110;
+OUTRO-01;Investimento manual;OUTROS;BRL;BR;;;LONGO;MANUAL;;;;;;

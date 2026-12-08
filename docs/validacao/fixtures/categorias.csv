@@ -1,0 +1,4 @@
+codigo;nome;objetivo_valor;objetivo_moeda;objetivo_data
+EXT;Exterior;10000.00;USD;2030-12-31
+RESERVA;Reserva;50000.00;BRL;
+LONGO;Longo prazo;;;

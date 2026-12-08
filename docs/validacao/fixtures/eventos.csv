@@ -1,0 +1,3 @@
+id_externo;investimento_codigo;tipo;data;ordem;razao_antes;razao_depois;valor_recebido;custo_baixado;moeda;observacoes
+split-001;AAPL-US;DESDOBRAMENTO;2026-07-01;1;1;2;;;USD;Exemplo ficticio 1 para 2
+amortizacao-001;OUTRO-01;AMORTIZACAO;2026-07-02;1;;;200.00;100.00;BRL;Reavaliar apos evento
