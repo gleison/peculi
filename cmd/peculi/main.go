@@ -1,26 +1,71 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
-	"github.com/gleison/peculi/web"
+	"github.com/gleison/peculi/internal/config"
+	localhttp "github.com/gleison/peculi/internal/http"
 )
 
+const shutdownTimeout = 5 * time.Second
+
 func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", index)
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = "3333"
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.LookupEnv)
+	stop()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	err := http.ListenAndServe(":"+port, mux)
-	fmt.Printf("Error: %v\n", err)
 }
 
-func index(w http.ResponseWriter, r *http.Request) {
-	index := web.GetHtmlFile("index.html")
-	io.WriteString(w, string(index))
+func run(ctx context.Context, lookup func(string) (string, bool)) error {
+	cfg, err := config.Load(lookup)
+	if err != nil {
+		return err
+	}
+	handler, err := localhttp.NewHandler(cfg, nil)
+	if err != nil {
+		return errors.New("HTTP initialization failed")
+	}
+	listener, err := net.Listen("tcp", cfg.Authority())
+	if err != nil {
+		return errors.New("listener startup failed")
+	}
+	return serve(ctx, localhttp.NewServer(cfg, handler), listener, shutdownTimeout)
+}
+
+// Shutdown needs an uncanceled context to drain active work before force-close.
+func serve(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
+	defer listener.Close()
+	defer server.Close()
+	result := make(chan error, 1)
+	go func() { result <- server.Serve(listener) }()
+	select {
+	case err := <-result:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return errors.New("HTTP serve failed")
+	case <-ctx.Done():
+		drain, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := server.Shutdown(drain); err != nil {
+			_ = server.Close()
+			<-result
+			return errors.New("HTTP shutdown failed")
+		}
+		if err := <-result; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return errors.New("HTTP serve failed")
+		}
+		return nil
+	}
 }

@@ -13,7 +13,6 @@ type Trade struct {
 	Cost      float32
 }
 
-// Equivalent to a ENUM
 type Operation int
 
 const (

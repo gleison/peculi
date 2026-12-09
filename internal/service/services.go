@@ -8,7 +8,8 @@ import (
 )
 
 func AveragePrice(trades []model.Trade) float32 {
-	sort.Sort(ByDate(trades))
+	trades = append([]model.Trade(nil), trades...)
+	sort.Stable(ByDate(trades))
 	var totalQuantity uint16 = 0
 	var totalCost float32 = 0.0
 	for _, trade := range trades {
@@ -30,7 +31,6 @@ func roundTwoDecimals(f float32) float32 {
 	return float32(math.Round(float64(f)*100) / 100)
 }
 
-// ByDate implements sort.Interface based on the Date field
 type ByDate []model.Trade
 
 func (trades ByDate) Len() int {
@@ -38,8 +38,7 @@ func (trades ByDate) Len() int {
 }
 
 func (trades ByDate) Less(i, j int) bool {
-	comparation := trades[i].Date.Compare(trades[j].Date)
-	return comparation <= 0
+	return trades[i].Date.Before(trades[j].Date)
 }
 
 func (trades ByDate) Swap(i, j int) {
