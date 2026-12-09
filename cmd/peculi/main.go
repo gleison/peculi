@@ -13,6 +13,7 @@ import (
 
 	"github.com/gleison/peculi/internal/config"
 	localhttp "github.com/gleison/peculi/internal/http"
+	"github.com/gleison/peculi/internal/storage"
 )
 
 const shutdownTimeout = 5 * time.Second
@@ -27,11 +28,20 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, lookup func(string) (string, bool)) error {
+func run(ctx context.Context, lookup func(string) (string, bool)) (result error) {
 	cfg, err := config.Load(lookup)
 	if err != nil {
 		return err
 	}
+	store, err := storage.Open(ctx, cfg.DatabasePath())
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := store.Close(); err != nil && result == nil {
+			result = err
+		}
+	}()
 	handler, err := localhttp.NewHandler(cfg, nil)
 	if err != nil {
 		return errors.New("HTTP initialization failed")

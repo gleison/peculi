@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -149,9 +150,20 @@ func TestServeAndStartupFailuresAreSanitized(t *testing.T) {
 	}
 	occupied := listen(t)
 	port := strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port)
-	if err := run(context.Background(), func(key string) (string, bool) { return port, key == "PECULI_PORT" }); err == nil || err.Error() != "listener startup failed" {
+	database := filepath.Join(startupTempDir(t), "startup.db")
+	if err := run(context.Background(), func(key string) (string, bool) {
+		switch key {
+		case "PECULI_PORT":
+			return port, true
+		case "PECULI_DB_PATH":
+			return database, true
+		default:
+			return "", false
+		}
+	}); err == nil || err.Error() != "listener startup failed" {
 		t.Fatalf("bind error not sanitized: %v", err)
 	}
+	assertPoolClosed(t, database)
 }
 
 func TestAlreadyCanceledRunContext(t *testing.T) {
