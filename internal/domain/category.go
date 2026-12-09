@@ -11,7 +11,7 @@ import (
 var ErrInvalidCategory = errors.New("invalid category")
 var ErrInvalidGoal = errors.New("invalid goal")
 
-// Money and CivilDate contain canonical text, not binary floats or instants.
+// Money and CivilDate contain validated text, not binary floats or instants.
 // Their zero values are invalid; absence is represented by an optional Goal/date.
 type Money string
 type CivilDate string

@@ -15,9 +15,8 @@ import (
 //go:embed migrations/*.sql
 var migrations embed.FS
 
-// migrate holds SQLite's immediate write lock before inspecting versions. The
-// entire pending chain, including version records and DDL, commits as one unit.
-// This serializes independent handles/processes, not just goroutines in one Store.
+// The DSN's immediate transaction lock serializes migrations across handles and
+// processes before version inspection; the pending chain commits atomically.
 func migrate(ctx context.Context, db *sql.DB, source fs.FS) error {
 	scripts, err := migrationScripts(source)
 	if err != nil {
