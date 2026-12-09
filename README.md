@@ -64,11 +64,30 @@ Use **filesystem local**, não NFS/SMB, pasta sincronizada ou compartilhada entr
 - `Update(ctx, category)` exige ID existente e **código idêntico**; substitui nome livre, arquivamento e meta atomicamente. Código é único, estável e case-sensitive; trocar código retorna `app.ErrConflict`. Nomes não são únicos. Código/nome devem ser UTF-8 não vazios/não apenas espaços e sem NUL; não são normalizados silenciosamente.
 - Meta `nil` remove a meta vigente (linha removida); `TargetDate == nil` vira SQL NULL. Não há operação de remoção de categoria; arquive-a. FK/unique/CHECK/STRICT também protegem o banco. `app.ErrNotFound`, `app.ErrConflict`, `app.ErrStorage`, erros de validação do domínio e erros de contexto não incluem dados recebidos. Atualizações de metas são configuração atual, **não histórico de eventos financeiros** ou auditoria fiscal.
 
-`domain.Money` armazena texto decimal validado por `ParseMoney`: até **15 dígitos inteiros e 2 casas**, ponto, sem sinal, espaço, expoente ou zeros inteiros redundantes. Exemplos aceitos: `1`, `1.0`, `1.00`, `10.20`, `0.01`, `999999999999999.99`; a escala textual informada é preservada (trailing zeros fracionários são permitidos). Rejeitados: `+1`, `-1`, ` 1`, `1 `, `1e2`, `01`, `00.10`, `.1`, `1.`, `1.001`, `1000000000000000`. `0`, `0.0` e `0.00` são totais lexicamente válidos, mas **não metas positivas**. Meta exige BRL/USD e total estritamente positivo; ausência nunca vira zero. Não há floats, REAL, coerção numérica SQL, soma ou arredondamento nesta base; APD será necessário quando houver aritmética, não apenas armazenamento.
+`domain.Money` armazena texto decimal validado por `ParseMoney`: até **15 dígitos inteiros e 2 casas**, ponto, sem sinal, espaço, expoente ou zeros inteiros redundantes. Exemplos aceitos: `1`, `1.0`, `1.00`, `10.20`, `0.01`, `999999999999999.99`; a escala textual informada é preservada (trailing zeros fracionários são permitidos). Rejeitados: `+1`, `-1`, ` 1`, `1 `, `1e2`, `01`, `00.10`, `.1`, `1.`, `1.001`, `1000000000000000`. `0`, `0.0` e `0.00` são totais lexicamente válidos, mas **não metas positivas**. Meta exige BRL/USD e total estritamente positivo; ausência nunca vira zero. A aritmética nova usa `github.com/cockroachdb/apd/v3 v3.2.3`, sem floats, REAL ou coerção numérica SQL.
 
 `domain.CivilDate`/`ParseCivilDate` aceitam apenas datas ISO reais `AAAA-MM-DD` de 0001 a 9999 (por exemplo `2024-02-29`); rejeitam `2025-02-29`, `2024-2-01` e timestamps. Data opcional é ponteiro/nulo, não string vazia nem instante UTC.
 
-Escopo restrito a categorias/metas. Investimentos, movimentos, proveniência/importações idempotentes, correções auditáveis, cálculos, CSV, provedores e UI persistente são etapas futuras. Não há suporte fiscal. Distribuir um binário exige incluir os avisos de licença do driver e dependências transitivas.
+### Fundação decimal
+
+Tipos de entrada preservam exatamente o texto aceito, inclusive zeros fracionários finais; limites contam esses zeros e excesso é rejeitado, nunca truncado:
+
+| Tipo | Dígitos inteiros / casas fracionárias | Regra |
+|---|---|---|
+| `Money` | 15 / 2 | Não negativo; erro direto `ErrInvalidGoal` por compatibilidade |
+| `Quantity`, `Price` | 12 / 8 | Não negativos; eventos podem exigir quantidade positiva |
+| `Rate` | 6 / 6 | Percentual: `110` significa 110% |
+| `FX` | 6 / 8 | Estritamente positivo, BRL por unidade |
+
+`ParseQuantity`, `ParsePrice`, `ParseRate`, `ParseFX` usam `ErrInvalidDecimal`; conversões `Decimal()` revalidam valores construídos manualmente. Todos exigem ASCII decimal simples, sem sinal, espaços, expoente, milhar ou zeros inteiros redundantes. Ausência é ponteiro/NULL, não valor vazio ou zero.
+
+`domain.Decimal` é imutável, com valor padrão inválido. `ParseDecimal` aceita sinal negativo apenas para valores não zero; texto até256 bytes, até34 algarismos de coeficiente e expoente ajustado de -100 a100. Zeros finais de inteiros expandidos não contam no coeficiente; zeros fracionários de fatos contam e são preservados. `Add/Sub/Mul/Quo` usam contexto privado de precisão34, half-even; divisão inexata é permitida, operações inválidas, não finitos, divisão por zero e overflow/underflow retornam erro sanitizado. Resultados calculados são normalizados em texto simples, não notação exponencial. `Cmp` não confunde inválido com zero; `IsZero` retorna falso para inválido. `FormatMoney` quantiza somente uma cópia a duas casas; um valor válido muito grande pode não caber nessa quantização de precisão34 e retorna erro sem mutação.
+
+`ReduceCost(cost, held, sold)` é uma projeção interna **não fiscal**: aceita custo não negativo com até15 dígitos inteiros e18 casas e quantidades positivas dentro de12/8, sem venda maior que a posição. Este limite18 é específico do algoritmo, não amplia `Money`, fatos brutos ou a precisão geral. Entradas fora dessa representação, inclusive zeros além da escala, são rejeitadas sem arredondamento. Venda parcial calcula custo×vendido/posição em precisão34 e quantiza a baixa half-even em18 casas, nunca em centavos. Restante é subtração exata nessa grade (até33 posições decimais); cada baixa+restante e a soma exata das baixas conservam o custo original. Uma parcela minúscula pode baixar zero nessa grade. Encerramento baixa exatamente o residual informado e deixa custo/quantidade zero. Fatos originais não são alterados.
+
+Codec interno de armazenamento preserva `nil`↔NULL, zero↔TEXT e escala fornecida; texto inválido retorna `app.ErrStorage`, sem revelar conteúdo. Categorias/metas usam esse codec e validam novamente os limites de `Money`. `app.GoalTotals(ctx, repository)` lê fatos por `List`, inclui arquivadas e soma em Go/APD separadamente BRL/USD, sem conversão implícita nem `SUM` numérico SQLite; moeda ausente é omitida e erros não devolvem totais parciais. Meta continua estritamente positiva: zero válido no codec não se torna meta válida.
+
+Escopo restrito a categorias/metas e fundação decimal reutilizável. Investimentos, movimentos, proveniência/importações idempotentes, correções auditáveis, motor de cálculos, CSV, provedores e UI persistente são etapas futuras. Não há suporte fiscal. Distribuir um binário exige incluir os avisos de licença do driver e dependências transitivas.
 
 ## Planejamento
 

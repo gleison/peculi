@@ -11,9 +11,8 @@ import (
 var ErrInvalidCategory = errors.New("invalid category")
 var ErrInvalidGoal = errors.New("invalid goal")
 
-// Money and CivilDate contain validated text, not binary floats or instants.
-// Their zero values are invalid; absence is represented by an optional Goal/date.
-type Money string
+// CivilDate contains a validated civil date, not an instant.
+// Its zero value is invalid; absence is represented by an optional date.
 type CivilDate string
 
 type Currency string
@@ -23,15 +22,7 @@ const (
 	USD Currency = "USD"
 )
 
-var moneyPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,14})(\.[0-9]{1,2})?$`)
 var datePattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
-
-func ParseMoney(text string) (Money, error) {
-	if !moneyPattern.MatchString(text) {
-		return "", ErrInvalidGoal
-	}
-	return Money(text), nil
-}
 
 func ParseCivilDate(text string) (CivilDate, error) {
 	if !datePattern.MatchString(text) || text[:4] == "0000" {

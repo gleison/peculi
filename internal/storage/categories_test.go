@@ -117,6 +117,52 @@ func TestExactFractionalScaleRoundTrips(t *testing.T) {
 	}
 }
 
+func TestGoalTotalsPersistedReopenAndCorruption(t *testing.T) {
+	ctx := context.Background()
+	path := testPath(t, filepath.Join(tempDir(t), "totals.db"))
+	store, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	for i, goal := range []*domain.Goal{nil, {Total: "0.1", Currency: domain.BRL}, {Total: "0.20", Currency: domain.BRL}, {Total: "999999999999999.99", Currency: domain.USD}, {Total: "999999999999999.99", Currency: domain.USD}} {
+		_, err := store.Categories().Create(ctx, domain.Category{Code: fmt.Sprint(i), Name: "Totals", Archived: i == 2, Goal: goal})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	facts, err := store.Categories().List(ctx)
+	if err != nil || facts[0].Goal != nil || facts[2].Goal.Total != "0.20" || facts[3].Goal.Total != "999999999999999.99" {
+		t.Fatalf("reopened facts: %v", err)
+	}
+	totals, err := app.GoalTotals(ctx, store.Categories())
+	if err != nil || totals[domain.BRL].String() != "0.3" || totals[domain.USD].String() != "1999999999999999.98" {
+		t.Fatalf("persisted totals: %v %v", totals, err)
+	}
+	// Simulate an externally corrupted file; production never disables checks.
+	execSQL(t, store.db, "PRAGMA ignore_check_constraints=ON")
+	for _, text := range []string{"private-malformed-value", "1e2", "0", "1.000"} {
+		if _, err := store.db.Exec("UPDATE category_goals SET total=? WHERE category_id=2", text); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Categories().Get(ctx, 2); err != app.ErrStorage {
+			t.Fatalf("corrupt read not sanitized: %v", err)
+		}
+		result, err := app.GoalTotals(ctx, store.Categories())
+		if err != app.ErrStorage || result != nil {
+			t.Fatalf("corruption produced partial totals: %v %v", result, err)
+		}
+	}
+}
+
 func TestRepositoryMultiWriteRollback(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()

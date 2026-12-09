@@ -2,7 +2,10 @@ module github.com/gleison/peculi
 
 go 1.26.0
 
-require modernc.org/sqlite v1.64.0
+require (
+	github.com/cockroachdb/apd/v3 v3.2.3
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	github.com/dustin/go-humanize v1.1.0 // indirect

@@ -78,8 +78,16 @@ func replaceGoal(ctx context.Context, tx *sql.Tx, id int64, goal *domain.Goal) e
 	if goal.TargetDate != nil {
 		date = string(*goal.TargetDate)
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO category_goals(category_id, total, currency, target_date) VALUES (?, ?, ?, ?)
- ON CONFLICT(category_id) DO UPDATE SET total = excluded.total, currency = excluded.currency, target_date = excluded.target_date`, id, string(goal.Total), string(goal.Currency), date)
+	value, err := goal.Total.Decimal()
+	if err != nil {
+		return app.ErrStorage
+	}
+	total, err := decimalText(&value)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO category_goals(category_id, total, currency, target_date) VALUES (?, ?, ?, ?)
+ ON CONFLICT(category_id) DO UPDATE SET total = excluded.total, currency = excluded.currency, target_date = excluded.target_date`, id, total, string(goal.Currency), date)
 	return err
 }
 
@@ -94,8 +102,16 @@ func scanCategory(row rowScanner) (domain.Category, error) {
 	if err := row.Scan(&category.ID, &category.Code, &category.Name, &category.Archived, &total, &currency, &date); err != nil {
 		return domain.Category{}, storageError(err)
 	}
-	if total.Valid {
-		category.Goal = &domain.Goal{Total: domain.Money(total.String), Currency: domain.Currency(currency.String)}
+	value, err := scanDecimalText(total)
+	if err != nil {
+		return domain.Category{}, err
+	}
+	if value != nil {
+		money, err := domain.ParseMoney(value.String())
+		if err != nil {
+			return domain.Category{}, app.ErrStorage
+		}
+		category.Goal = &domain.Goal{Total: money, Currency: domain.Currency(currency.String)}
 		if date.Valid {
 			target := domain.CivilDate(date.String)
 			category.Goal.TargetDate = &target
