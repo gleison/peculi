@@ -1,22 +1,33 @@
 package web
 
 import (
+	"bytes"
 	"embed"
-	"io/fs"
+	"errors"
+	"html/template"
+	"io"
 )
 
-//go:embed static/*
-var StaticFiles embed.FS
+//go:embed static/index.html
+var files embed.FS
 
-func GetHtmlFile(name string) []byte {
-	staticFS, err := fs.Sub(StaticFiles, "static")
+// Page is safe for concurrent rendering.
+type Page struct{ template *template.Template }
+
+func NewPage() (*Page, error) {
+	t, err := template.ParseFS(files, "static/index.html")
 	if err != nil {
-		panic(err)
+		return nil, errors.New("page initialization failed")
 	}
-	htmls := fs.FS(staticFS)
-	bytes, err := fs.ReadFile(htmls, name)
-	if err != nil {
-		panic(err)
+	return &Page{template: t}, nil
+}
+
+// Render buffers before writing so template failures cannot expose partial output.
+func (p *Page) Render(w io.Writer, token string) error {
+	var buffer bytes.Buffer
+	if err := p.template.Execute(&buffer, struct{ CSRFToken string }{token}); err != nil {
+		return errors.New("page rendering failed")
 	}
-	return bytes
+	_, err := buffer.WriteTo(w)
+	return err
 }
