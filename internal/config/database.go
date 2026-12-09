@@ -7,12 +7,12 @@ import (
 	"strings"
 )
 
-// DatabasePath is a validated absolute local filename. Its zero value is invalid.
+// DatabasePath's zero value is invalid.
 type DatabasePath struct{ filename string }
 
 func (p DatabasePath) Filename() string { return p.filename }
 
-// ParseDatabasePath performs no creation or permission changes. Storage rechecks
+// ParseDatabasePath does not create files or change permissions. Storage rechecks
 // filesystem state at open; callers must trust the directory against local races.
 func ParseDatabasePath(value string) (DatabasePath, error) {
 	invalid := errors.New("invalid PECULI_DB_PATH")

@@ -77,7 +77,6 @@ func prepareFiles(filename string) error {
 	// can hand the file to SQLite and acquire process-scoped locks.
 	filePreparation.Lock()
 	defer filePreparation.Unlock()
-	// Validate every existing ancestor again; never change their permissions.
 	for path := filepath.Dir(filename); ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if err != nil && !os.IsNotExist(err) {
