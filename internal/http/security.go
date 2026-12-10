@@ -82,7 +82,7 @@ func (s *security) token(nonce []byte) []byte {
 func securityHeaders(w http.ResponseWriter) {
 	w.Header().Set("Content-Security-Policy", ContentSecurityPolicy)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Cache-Control", "no-store")
 }

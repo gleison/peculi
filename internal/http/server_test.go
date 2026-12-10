@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gleison/peculi/internal/config"
+	"github.com/gleison/peculi/web"
 )
 
 func testConfig(t *testing.T, host string) config.Config {
@@ -25,7 +26,7 @@ func testConfig(t *testing.T, host string) config.Config {
 	return cfg
 }
 
-func TestNavigationRoutesHeadersAndNoMutationEndpoint(t *testing.T) {
+func TestNavigationRoutesHeadersAndNoBusinessMutationEndpoint(t *testing.T) {
 	t.Setenv("BRAPI_TOKEN", "SYNTHETIC_PROVIDER_SENTINEL")
 	t.Setenv("ALPHAVANTAGE_API_KEY", "SYNTHETIC_PROVIDER_SENTINEL")
 	h, err := NewHandler(testConfig(t, "127.0.0.1"), nil)
@@ -91,18 +92,35 @@ func TestIPv6AuthorityAndInitialization(t *testing.T) {
 	}
 }
 
+type pageRenderFunc func(io.Writer, web.PageData, bool) error
+
+func (render pageRenderFunc) RenderPage(w io.Writer, data web.PageData, fragment bool) error {
+	return render(w, data, fragment)
+}
+
 func TestRenderingErrorHeadersAndSanitization(t *testing.T) {
 	s, err := newSecurity(testAuthority, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := s.wrap(routes(func(w io.Writer, token string) error {
+	h := s.wrap(routes(pageRenderFunc(func(w io.Writer, data web.PageData, fragment bool) error {
 		_, _ = io.WriteString(w, "SYNTHETIC_PROVIDER_SENTINEL")
 		return errors.New("SYNTHETIC_PROVIDER_SENTINEL")
-	}))
-	w := perform(t, h, request("GET", ""), 500)
-	if strings.Contains(w.Body.String(), "SENTINEL") {
-		t.Fatal("partial/error detail leaked")
+	})))
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		for _, fragment := range []bool{false, true} {
+			r := request(method, "")
+			if fragment {
+				r.Header.Set("HX-Request", "true")
+			}
+			w := perform(t, h, r, 500)
+			if strings.Contains(w.Body.String(), "SENTINEL") {
+				t.Fatal("partial/error detail leaked")
+			}
+			if method == http.MethodHead && w.Body.Len() != 0 {
+				t.Fatal("HEAD render failure returned body")
+			}
+		}
 	}
 }
 
@@ -168,7 +186,7 @@ func testOptionsAsterisk(t *testing.T, oldDefault bool) {
 	}()
 	headers := map[string]string{
 		"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-		"X-Content-Type-Options":  "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
+		"X-Content-Type-Options":  "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
 	}
 	for _, tc := range []struct {
 		name, host string

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gleison/peculi/internal/config"
 	"github.com/gleison/peculi/web"
@@ -25,30 +28,119 @@ func NewHandler(cfg config.Config, entropy io.Reader) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return security.wrap(routes(page.Render)), nil
+	return security.wrap(routes(page)), nil
 }
 
-func routes(render func(io.Writer, string) error) http.Handler {
+type pageRenderer interface {
+	RenderPage(io.Writer, web.PageData, bool) error
+}
+
+func routes(page pageRenderer) http.Handler {
+	assets := web.Assets()
+	sections := map[string]string{
+		"/": "painel", "/investimentos": "investimentos", "/categorias": "categorias",
+		"/importar": "importar", "/dados": "dados", "/componentes": "componentes",
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
+		if r.Method == http.MethodHead {
+			w = headResponseWriter{w}
+		}
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			assets.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Add("Vary", "HX-Request, HX-History-Restore-Request")
+		section, found := sections[r.URL.Path]
+		if !found {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
+		allow := "GET, HEAD"
+		if section == "componentes" {
+			allow += ", POST"
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !(r.Method == http.MethodPost && section == "componentes") {
+			w.Header().Set("Allow", allow)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var body bytes.Buffer
-		if err := render(&body, CSRFToken(r)); err != nil {
-			http.Error(w, "internal server error", http.StatusInternalServerError)
-			return
+		data := web.PageData{CSRFToken: CSRFToken(r), Section: section}
+		status := http.StatusOK
+		fragment := r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true"
+		if r.Method == http.MethodPost {
+			form, ok := componentForm(w, r)
+			if !ok {
+				return
+			}
+			data.Form = form
+			if len(form.Errors) != 0 {
+				status = http.StatusUnprocessableEntity
+			} else if !fragment {
+				http.Redirect(w, r, "/componentes?sucesso=1", http.StatusSeeOther)
+				return
+			}
+		} else if section == "componentes" {
+			data.Form.Success = r.URL.Query().Get("sucesso") == "1"
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if r.Method == http.MethodGet {
-			_, _ = body.WriteTo(w)
-		}
+		renderPage(w, page, data, fragment, status)
 	})
+}
+
+type headResponseWriter struct{ http.ResponseWriter }
+
+func (w headResponseWriter) Write(body []byte) (int, error) { return len(body), nil }
+
+func componentForm(w http.ResponseWriter, r *http.Request) (web.FormData, bool) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/x-www-form-urlencoded" {
+		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
+		return web.FormData{}, false
+	}
+	// Header CSRF authenticates without parsing; the bounded body still needs
+	// validation. Form CSRF has already parsed this same body in the stack.
+	if r.PostForm == nil {
+		if err := parseBodyForm(r); err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			} else {
+				http.Error(w, "invalid form", http.StatusBadRequest)
+			}
+			return web.FormData{}, false
+		}
+	}
+	name := r.PostForm.Get("nome")
+	if len(r.PostForm["nome"]) > 1 || !utf8.ValidString(name) {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return web.FormData{}, false
+	}
+	for _, character := range name {
+		if character <= '\u001f' || character >= '\u007f' && character <= '\u009f' {
+			http.Error(w, "invalid form", http.StatusBadRequest)
+			return web.FormData{}, false
+		}
+	}
+	form := web.FormData{Name: name}
+	switch {
+	case strings.TrimSpace(name) == "":
+		form.Errors = map[string]string{"nome": "Informe um nome para o exemplo."}
+	case utf8.RuneCountInString(name) > 80:
+		form.Errors = map[string]string{"nome": "Use no máximo 80 caracteres."}
+	default:
+		form.Success = true
+	}
+	return form, true
+}
+
+func renderPage(w http.ResponseWriter, page pageRenderer, data web.PageData, fragment bool, status int) {
+	var body bytes.Buffer
+	if err := page.RenderPage(&body, data, fragment); err != nil {
+		http.Error(w, "internal server error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = body.WriteTo(w)
 }
 
 func NewServer(cfg config.Config, handler http.Handler) *http.Server {
