@@ -20,7 +20,7 @@ func assertHeaders(t *testing.T, w *httptest.ResponseRecorder) {
 	t.Helper()
 	for name, expected := range map[string]string{
 		"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
-		"X-Content-Type-Options":  "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
+		"X-Content-Type-Options":  "nosniff", "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY", "Cache-Control": "no-store",
 	} {
 		if actual := w.Header().Get(name); actual != expected {
 			t.Errorf("%s = %q, want %q", name, actual, expected)

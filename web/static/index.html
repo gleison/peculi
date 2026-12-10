@@ -1,17 +1,55 @@
-<!doctype html>
+{{define "document"}}<!doctype html>
 <html lang="pt-BR">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{.CSRFToken}}">
-    <title>Peculi</title>
+    <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"selfRequestsOnly":true,"includeIndicatorStyles":false,"historyRestoreAsHxRequest":false}'>
+    <title>{{.Title}} · Peculi</title>
+    <script src="/assets/theme.js"></script>
+    <link rel="stylesheet" href="/assets/app.css">
+    <script src="/assets/app.js" defer></script>
+    <script src="/assets/htmx-2.0.11.min.js" defer></script>
 </head>
 <body>
-    <main>
-        <h1>Peculi</h1>
-        <p>Base local para acompanhamento de investimentos.</p>
-        <p>Cadastros, movimentações e armazenamento ainda não estão disponíveis.</p>
-        <p>Esta versão não calcula impostos nem gera declaração de IRPF.</p>
-    </main>
+    <a class="skip-link" href="#main-content">Pular para o conteúdo</a>
+    <header class="site-header">
+        <a class="brand" href="/" aria-label="Peculi — início"><span class="brand-mark" aria-hidden="true"></span>Peculi</a>
+        <span class="local-label">Seu espaço local</span>
+        <button id="theme-toggle" type="button" aria-pressed="false" hidden>Tema claro</button>
+        <noscript><span>Tema escuro · alternância requer JavaScript</span></noscript>
+    </header>
+    {{template "region" .}}
+    <footer class="site-footer">Acompanhamento, não apuração fiscal. Esta versão não calcula impostos nem gera declaração de IRPF.</footer>
 </body>
-</html>
+</html>{{end}}
+
+{{define "fragment"}}<title>{{.Title}} · Peculi</title>
+{{template "region" .}}{{end}}
+
+{{define "region"}}<div id="page-content" class="layout" hx-history-elt>
+    <nav class="navigation" aria-label="Principal">
+        <p class="eyebrow">Navegar</p>
+        <ul>
+        {{range .Navigation}}<li><a href="{{.Path}}" hx-get="{{.Path}}" hx-target="#page-content" hx-swap="outerHTML" hx-push-url="true"{{if eq $.Section .Section}} aria-current="page"{{end}}>{{.Title}}</a></li>{{end}}
+        </ul>
+    </nav>
+    <main id="main-content" tabindex="-1">
+        <p class="eyebrow">Peculi / {{.Title}}</p>
+        <h1 tabindex="-1">{{.Title}}</h1>
+        {{if eq .Section "componentes"}}
+            {{template "component-demo" .}}
+        {{else if eq .Section "painel"}}
+            <p class="lead">Um lugar para acompanhar, com calma.</p>
+            <section class="card" aria-labelledby="foundation-heading">
+                <span class="badge">Base local</span>
+                <h2 id="foundation-heading">O começo do seu espaço</h2>
+                <p>Base local para acompanhamento de investimentos.</p>
+                <p>Cadastros, movimentações e armazenamento ainda não estão disponíveis.</p>
+                <a class="button" href="/componentes" hx-get="/componentes" hx-target="#page-content" hx-swap="outerHTML" hx-push-url="true">Explorar componentes</a>
+            </section>
+        {{else}}
+            {{template "unavailable" .}}
+        {{end}}
+    </main>
+</div>{{end}}

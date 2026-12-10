@@ -1,0 +1,64 @@
+{{define "unavailable"}}<section class="card empty-state" aria-labelledby="unavailable-heading">
+    <span class="badge">Em preparação</span>
+    <h2 id="unavailable-heading">Ainda não disponível</h2>
+    <p>Esta área ainda não tem funcionalidades. Nenhum dado financeiro é exibido ou armazenado aqui.</p>
+</section>{{end}}
+
+{{define "error-summary"}}{{if .Form.Errors}}<section id="error-summary" class="notice error" role="alert" tabindex="-1" aria-labelledby="error-heading">
+    <h2 id="error-heading">Revise o campo indicado</h2>
+    <ul>{{with index .Form.Errors "nome"}}<li><a href="#nome">Nome: {{.}}</a></li>{{end}}</ul>
+</section>{{end}}{{end}}
+
+{{define "status"}}{{if .Form.Success}}<div id="preview-status" class="notice success" role="status" tabindex="-1">
+    <strong>Prévia validada.</strong> Este exemplo não criou nem armazenou dados.
+</div>{{end}}{{end}}
+
+{{define "input"}}<div class="field">
+    <label for="nome">Nome do exemplo <span>(obrigatório)</span></label>
+    <p id="nome-help" class="help">Até 80 caracteres Unicode. Espaços são preservados; use ao menos um caractere que não seja espaço.</p>
+    <input id="nome" name="nome" type="text" required value="{{.Form.Name}}" aria-describedby="nome-help{{if index .Form.Errors "nome"}} nome-error{{end}}"{{if index .Form.Errors "nome"}} aria-invalid="true"{{end}}>
+    {{with index .Form.Errors "nome"}}<p id="nome-error" class="field-error">Erro: {{.}}</p>{{end}}
+</div>{{end}}
+
+{{define "button"}}<button class="button" type="submit">Validar exemplo</button>{{end}}
+
+{{define "loading"}}<p id="form-loading" class="htmx-indicator" role="status">Validando exemplo…</p>{{end}}
+
+{{define "alert"}}<aside class="notice" aria-label="Aviso de demonstração"><strong>Apenas exemplos.</strong> Os estados abaixo demonstram a interface, não representam sua carteira.</aside>{{end}}
+
+{{define "empty"}}<section class="card empty-state" aria-labelledby="empty-heading">
+    <span class="badge">Exemplo · vazio</span><h3 id="empty-heading">Nenhum item neste exemplo</h3>
+    <p>Quando uma lista estiver vazia, uma orientação aparecerá aqui.</p>
+</section>{{end}}
+
+{{define "stale"}}<section class="card" aria-labelledby="stale-heading">
+    <span class="badge clay">Exemplo · dado defasado</span><h3 id="stale-heading">Referência aguardando atualização</h3>
+    <p>Um valor anterior manterá sua data visível. Falha de atualização não será apresentada como zero.</p>
+</section>{{end}}
+
+{{define "partial"}}<section class="card" aria-labelledby="partial-heading">
+    <span class="badge sage">Exemplo · parcial</span><h3 id="partial-heading">Há informações pendentes</h3>
+    <p>Um total incompleto será identificado como parcial, sem esconder as pendências.</p>
+</section>{{end}}
+
+{{define "card"}}<section class="card" aria-labelledby="form-heading">
+    <h2 id="form-heading">Formulário de demonstração</h2>
+    <p>Valide um nome para visualizar a confirmação. Nada será salvo.</p>
+    {{template "error-summary" .}}
+    {{template "status" .}}
+    <form action="/componentes" method="post" hx-post="/componentes" hx-target="#page-content" hx-swap="outerHTML" hx-indicator="#form-loading" hx-disabled-elt="find button[type='submit']">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        {{template "input" .}}
+        {{template "button" .}}
+        {{template "loading" .}}
+    </form>
+</section>{{end}}
+
+{{define "component-demo"}}<p class="lead">Peças simples para uma interface local.</p>
+    {{template "alert" .}}
+    {{template "card" .}}
+    <section aria-labelledby="states-heading">
+        <h2 id="states-heading">Estados de exemplo</h2>
+        <div class="state-grid">{{template "empty" .}}{{template "stale" .}}{{template "partial" .}}</div>
+    </section>
+{{end}}
