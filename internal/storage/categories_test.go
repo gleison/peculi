@@ -49,7 +49,13 @@ func TestRepositoryRoundTripAndLifecycle(t *testing.T) {
 	created.Name = "Renamed"
 	created.Archived = true
 	created.Goal = &domain.Goal{Total: "10.20", Currency: domain.BRL}
-	if err := repo.Update(ctx, created); err != nil {
+	if err := repo.Rename(ctx, created.ID, created.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Archive(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetGoal(ctx, created.ID, created.Goal); err != nil {
 		t.Fatal(err)
 	}
 	got, err = repo.Get(ctx, created.ID)
@@ -64,16 +70,11 @@ func TestRepositoryRoundTripAndLifecycle(t *testing.T) {
 	if err != nil || len(list) != 2 || list[0].ID != created.ID || list[1].ID != absent.ID || !list[0].Archived {
 		t.Fatalf("list order/archived: %#v %v", list, err)
 	}
-	changedCode := created
-	changedCode.Code = "different"
-	if err := repo.Update(ctx, changedCode); !errors.Is(err, app.ErrConflict) {
-		t.Fatal("mutable code accepted")
-	}
 	if _, err := repo.Create(ctx, input); !errors.Is(err, app.ErrConflict) {
 		t.Fatalf("duplicate: %v", err)
 	}
 	created.Goal = nil
-	if err := repo.Update(ctx, created); err != nil {
+	if err := repo.SetGoal(ctx, created.ID, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err = repo.Get(ctx, created.ID)
@@ -98,8 +99,43 @@ func TestRepositoryRoundTripAndLifecycle(t *testing.T) {
 	}
 	missing := created
 	missing.ID = 99999
-	if err := reopened.Categories().Update(ctx, missing); !errors.Is(err, app.ErrNotFound) {
+	if err := reopened.Categories().Rename(ctx, missing.ID, "Missing"); !errors.Is(err, app.ErrNotFound) {
 		t.Fatal("update not found error")
+	}
+}
+
+func TestAtomicFieldUpdatesPreserveInterleavedCategoryChanges(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	first, second := store.Categories(), store.Categories()
+	created, err := first.Create(ctx, domain.Category{Code: "race", Name: "Before", Goal: &domain.Goal{Total: "1.00", Currency: domain.BRL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleFirst, err := first.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleSecond, err := second.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newGoal := &domain.Goal{Total: "2.00", Currency: domain.USD}
+	if err := first.Rename(ctx, created.ID, "Renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Archive(ctx, staleSecond.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.SetGoal(ctx, staleFirst.ID, newGoal); err != nil {
+		t.Fatal(err)
+	}
+	got, err := second.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Renamed" || !got.Archived || got.Goal == nil || *got.Goal != *newGoal {
+		t.Fatalf("interleaved updates lost another field: %#v", got)
 	}
 }
 
@@ -179,19 +215,14 @@ func TestRepositoryMultiWriteRollback(t *testing.T) {
 		t.Fatalf("create error not sanitized: %v", err)
 	}
 	assertCount(t, store.db, "categories", 1)
-	update := c
-	update.Name = "After"
-	update.Archived = true
-	update.Goal = &domain.Goal{Total: "2", Currency: domain.USD}
-	if err := repo.Update(ctx, update); err != app.ErrStorage {
-		t.Fatalf("update error not sanitized: %v", err)
+	if err := repo.SetGoal(ctx, c.ID, &domain.Goal{Total: "2", Currency: domain.USD}); err != app.ErrStorage {
+		t.Fatalf("goal update error not sanitized: %v", err)
 	}
 	got, err := repo.Get(ctx, c.ID)
 	if err != nil || !reflect.DeepEqual(got, c) {
-		t.Fatal("category+goal update partially committed")
+		t.Fatal("goal update partially committed")
 	}
-	update.Goal = nil
-	if err := repo.Update(ctx, update); err != app.ErrStorage {
+	if err := repo.SetGoal(ctx, c.ID, nil); err != app.ErrStorage {
 		t.Fatal("delete fault missing")
 	}
 	got, err = repo.Get(ctx, c.ID)
@@ -222,7 +253,7 @@ func TestRepositoryValidationAndCancellation(t *testing.T) {
 		t.Fatalf("list context: %v", err)
 	}
 	c.ID = 1
-	if err := repo.Update(ctx, c); !errors.Is(err, context.Canceled) {
+	if err := repo.Rename(ctx, c.ID, c.Name); !errors.Is(err, context.Canceled) {
 		t.Fatalf("update context: %v", err)
 	}
 }

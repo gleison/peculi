@@ -17,9 +17,10 @@ var files embed.FS
 type Page struct{ template *template.Template }
 
 type PageData struct {
-	CSRFToken string
-	Section   string
-	Form      FormData
+	CSRFToken  string
+	Section    string
+	Form       FormData
+	Categories *CategoryPageData
 }
 
 type FormData struct {
@@ -28,13 +29,36 @@ type FormData struct {
 	Success bool
 }
 
-type navigationItem struct {
+type CategoryPageData struct {
+	Navigation []NavigationView
+	Categories []CategoryView
+	CreateForm CategoryFormView
+	Forms      map[int64]CategoryFormView
+	Notice     string
+	CSRFToken  string
+}
+type CategoryView struct {
+	ID         int64
+	Code, Name string
+	Archived   bool
+	Goal       *GoalView
+}
+type GoalView struct{ Total, Currency, TargetDate string }
+type CategoryFormView struct {
+	Action                                              string
+	ID                                                  int64
+	Code, Name, GoalTotal, GoalCurrency, GoalTargetDate string
+	Errors                                              map[string]string
+	GeneralError                                        string
+}
+
+type NavigationView struct {
 	Section string
 	Title   string
 	Path    string
 }
 
-var navigation = []navigationItem{
+var navigation = []NavigationView{
 	{"painel", "Painel", "/"},
 	{"investimentos", "Investimentos", "/investimentos"},
 	{"categorias", "Categorias", "/categorias"},
@@ -46,7 +70,7 @@ var navigation = []navigationItem{
 type pageView struct {
 	PageData
 	Title      string
-	Navigation []navigationItem
+	Navigation []NavigationView
 }
 
 func NewPage() (*Page, error) {
@@ -63,6 +87,17 @@ func (p *Page) Render(w io.Writer, token string) error {
 }
 
 // RenderPage buffers template output; section keys never select template names.
+func (p *Page) RenderCategories(w io.Writer, data CategoryPageData, fragment bool) error {
+	data.Navigation = navigation
+	name := "categories-fragment"
+	var buffer bytes.Buffer
+	if err := p.template.ExecuteTemplate(&buffer, name, data); err != nil {
+		return errors.New("page rendering failed")
+	}
+	_, err := buffer.WriteTo(w)
+	return err
+}
+
 func (p *Page) RenderPage(w io.Writer, data PageData, fragment bool) error {
 	view := pageView{PageData: data, Navigation: navigation}
 	for _, item := range navigation {

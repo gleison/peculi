@@ -41,32 +41,51 @@ func (r *categories) Create(ctx context.Context, category domain.Category) (doma
 	return category, nil
 }
 
-func (r *categories) Update(ctx context.Context, category domain.Category) error {
-	if err := category.Validate(); err != nil {
-		return err
-	}
-	if category.ID <= 0 {
+func (r *categories) Rename(ctx context.Context, id int64, name string) error {
+	if id <= 0 || (domain.Category{Code: "valid", Name: name}).Validate() != nil {
 		return domain.ErrInvalidCategory
+	}
+	return updateCategoryField(ctx, r.db, "UPDATE categories SET name = ? WHERE id = ?", name, id)
+}
+
+func (r *categories) Archive(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return domain.ErrInvalidCategory
+	}
+	return updateCategoryField(ctx, r.db, "UPDATE categories SET archived = 1 WHERE id = ?", id)
+}
+
+func (r *categories) SetGoal(ctx context.Context, id int64, goal *domain.Goal) error {
+	if id <= 0 || (goal != nil && goal.Validate() != nil) {
+		return domain.ErrInvalidGoal
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return storageError(err)
 	}
 	defer tx.Rollback()
-	var code string
-	if err := tx.QueryRowContext(ctx, "SELECT code FROM categories WHERE id = ?", category.ID).Scan(&code); err != nil {
-		return storageError(err)
+	if _, err := scanCategory(tx.QueryRowContext(ctx, selectCategories+" WHERE c.id = ?", id)); err != nil {
+		return err
 	}
-	if code != category.Code {
-		return app.ErrConflict
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE categories SET name = ?, archived = ? WHERE id = ?", category.Name, category.Archived, category.ID); err != nil {
-		return storageError(err)
-	}
-	if err := replaceGoal(ctx, tx, category.ID, category.Goal); err != nil {
+	if err := replaceGoal(ctx, tx, id, goal); err != nil {
 		return storageError(err)
 	}
 	return storageError(tx.Commit())
+}
+
+func updateCategoryField(ctx context.Context, db *sql.DB, query string, args ...any) error {
+	result, err := db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return storageError(err)
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return storageError(err)
+	}
+	if rows == 0 {
+		return app.ErrNotFound
+	}
+	return nil
 }
 
 func replaceGoal(ctx context.Context, tx *sql.Tx, id int64, goal *domain.Goal) error {
