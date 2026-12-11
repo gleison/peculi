@@ -11,12 +11,13 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gleison/peculi/internal/app"
 	"github.com/gleison/peculi/internal/config"
 	"github.com/gleison/peculi/web"
 )
 
 // A nil entropy reader selects crypto/rand.Reader.
-func NewHandler(cfg config.Config, entropy io.Reader) (http.Handler, error) {
+func NewHandler(cfg config.Config, entropy io.Reader, services ...app.CategoryService) (http.Handler, error) {
 	if cfg.Authority() == "" {
 		return nil, errors.New("invalid configuration")
 	}
@@ -28,14 +29,20 @@ func NewHandler(cfg config.Config, entropy io.Reader) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return security.wrap(routes(page)), nil
+	var service app.CategoryService
+	if len(services) > 0 {
+		service = services[0]
+	}
+	return security.wrap(routesWithCategories(page, service)), nil
 }
 
 type pageRenderer interface {
 	RenderPage(io.Writer, web.PageData, bool) error
 }
 
-func routes(page pageRenderer) http.Handler {
+func routes(page pageRenderer) http.Handler { return routesWithCategories(page, nil) }
+
+func routesWithCategories(page pageRenderer, categories app.CategoryService) http.Handler {
 	assets := web.Assets()
 	sections := map[string]string{
 		"/": "painel", "/investimentos": "investimentos", "/categorias": "categorias",
@@ -44,6 +51,16 @@ func routes(page pageRenderer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			w = headResponseWriter{w}
+		}
+		if r.URL.Path == "/categorias" && categories != nil {
+			w.Header().Add("Vary", "HX-Request, HX-History-Restore-Request")
+			categoryPage, ok := page.(*web.Page)
+			if !ok {
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+				return
+			}
+			serveCategories(w, r, categoryPage, categories)
+			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/assets/") {
 			assets.ServeHTTP(w, r)

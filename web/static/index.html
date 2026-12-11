@@ -37,7 +37,11 @@
     <main id="main-content" tabindex="-1">
         <p class="eyebrow">Peculi / {{.Title}}</p>
         <h1 tabindex="-1">{{.Title}}</h1>
-        {{if eq .Section "componentes"}}
+        {{if and (eq .Section "categorias") .Categories}}
+            {{template "categories-content" .Categories}}
+        {{else if eq .Section "categorias"}}
+            {{template "unavailable" .}}
+        {{else if eq .Section "componentes"}}
             {{template "component-demo" .}}
         {{else if eq .Section "painel"}}
             <p class="lead">Um lugar para acompanhar, com calma.</p>
@@ -53,3 +57,82 @@
         {{end}}
     </main>
 </div>{{end}}
+
+{{define "categories-fragment"}}
+{{template "categories-content" .}}
+{{end}}
+
+{{define "categories-content"}}
+<section id="categorias-conteudo" class="category-page">
+    {{if .Notice}}<p role="status" class="notice">{{.Notice}}</p>{{end}}
+    {{if .CreateForm.GeneralError}}<p role="alert">{{.CreateForm.GeneralError}}</p>{{end}}
+    <h2>Nova categoria</h2>
+    <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <input type="hidden" name="action" value="create">
+        <label>Código estável <input name="code" value="{{.CreateForm.Code}}" required>
+            {{with index .CreateForm.Errors "code"}}<span role="alert">{{.}}</span>{{end}}
+        </label>
+        <label>Nome <input name="name" value="{{.CreateForm.Name}}" required>
+            {{with index .CreateForm.Errors "name"}}<span role="alert">{{.}}</span>{{end}}
+        </label>
+        <button type="submit">Criar categoria</button>
+    </form>
+    {{range .Categories}}
+    {{$category := .}}
+    {{$form := index $.Forms .ID}}
+    <article class="card">
+        <h2>{{.Name}}</h2>
+        <p>Código: {{.Code}} · {{if .Archived}}Arquivada{{else}}Ativa{{end}}</p>
+        {{if .Goal}}
+        <p>Objetivo: {{.Goal.Total}} {{.Goal.Currency}}{{if .Goal.TargetDate}} · até {{.Goal.TargetDate}}{{end}}</p>
+        {{end}}
+        {{if $form.GeneralError}}<p role="alert">{{$form.GeneralError}}</p>{{end}}
+        <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="rename">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <label>Novo nome <input name="name" value="{{if eq $form.Action "rename"}}{{$form.Name}}{{else}}{{$category.Name}}{{end}}" required>
+                {{with index $form.Errors "name"}}<span role="alert">{{.}}</span>{{end}}
+            </label>
+            <button type="submit">Renomear</button>
+        </form>
+        {{if not .Archived}}
+        <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="archive">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button type="submit">Arquivar</button>
+        </form>
+        {{end}}
+        <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="goal">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <label>Valor do objetivo <input name="goal_total" inputmode="decimal" value="{{if eq $form.Action "goal"}}{{$form.GoalTotal}}{{else if $category.Goal}}{{$category.Goal.Total}}{{end}}">
+                {{with index $form.Errors "goal_total"}}<span role="alert">{{.}}</span>{{end}}
+            </label>
+            {{$currency := ""}}
+            {{if $category.Goal}}{{$currency = $category.Goal.Currency}}{{end}}
+            {{if eq $form.Action "goal"}}{{$currency = $form.GoalCurrency}}{{end}}
+            <label>Moeda <select name="goal_currency">
+                <option value=""{{if eq $currency ""}} selected{{end}}>—</option>
+                <option value="BRL"{{if eq $currency "BRL"}} selected{{end}}>BRL</option>
+                <option value="USD"{{if eq $currency "USD"}} selected{{end}}>USD</option>
+                {{if and (ne $currency "") (ne $currency "BRL") (ne $currency "USD")}}
+                <option value="{{$currency}}" selected>{{$currency}}</option>
+                {{end}}
+            </select>
+                {{with index $form.Errors "goal_currency"}}<span role="alert">{{.}}</span>{{end}}
+            </label>
+            <label>Data-alvo <input type="date" name="goal_target_date" value="{{if eq $form.Action "goal"}}{{$form.GoalTargetDate}}{{else if $category.Goal}}{{$category.Goal.TargetDate}}{{end}}">
+                {{with index $form.Errors "goal_target_date"}}<span role="alert">{{.}}</span>{{end}}
+            </label>
+            <button type="submit">Salvar objetivo</button>
+        </form>
+    </article>
+    {{else}}
+    <p>Nenhuma categoria cadastrada.</p>
+    {{end}}
+</section>
+{{end}}

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gleison/peculi/internal/app"
 	"github.com/gleison/peculi/internal/config"
 	localhttp "github.com/gleison/peculi/internal/http"
 	"github.com/gleison/peculi/internal/storage"
@@ -42,7 +43,7 @@ func run(ctx context.Context, lookup func(string) (string, bool)) (result error)
 			result = err
 		}
 	}()
-	handler, err := localhttp.NewHandler(cfg, nil)
+	handler, err := localhttp.NewHandler(cfg, nil, app.NewCategoryService(store.Categories()))
 	if err != nil {
 		return errors.New("HTTP initialization failed")
 	}
