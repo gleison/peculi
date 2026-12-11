@@ -46,7 +46,11 @@ func TestCompetingOpenPreservesActiveTransactionLock(t *testing.T) {
 		}
 		defer got.store.Close()
 		assertCount(t, got.store.db, "categories", 1)
-		assertCount(t, got.store.db, "schema_migrations", 2)
+		scripts, err := migrationScripts(migrations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertCount(t, got.store.db, "schema_migrations", len(scripts))
 	case <-time.After(6 * time.Second):
 		t.Fatal("competing migration never acquired lock")
 	}

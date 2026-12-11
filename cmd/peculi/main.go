@@ -43,7 +43,7 @@ func run(ctx context.Context, lookup func(string) (string, bool)) (result error)
 			result = err
 		}
 	}()
-	handler, err := localhttp.NewHandler(cfg, nil, app.NewCategoryService(store.Categories()))
+	handler, err := localhttp.NewHandler(cfg, nil, app.NewCategoryService(store.Categories()), app.NewInvestmentService(store.Investments()))
 	if err != nil {
 		return errors.New("HTTP initialization failed")
 	}

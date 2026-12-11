@@ -40,7 +40,7 @@ func openCategoryTestStore(t *testing.T) (*storage.Store, config.Config, string)
 
 func composedCategoryHandler(t *testing.T, store *storage.Store, cfg config.Config) http.Handler {
 	t.Helper()
-	handler, err := NewHandler(cfg, nil, app.NewCategoryService(store.Categories()))
+	handler, err := NewHandler(cfg, nil, app.NewCategoryService(store.Categories()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

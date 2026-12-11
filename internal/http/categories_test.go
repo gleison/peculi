@@ -82,7 +82,7 @@ func (s *categoryServiceStub) find(id int64) (domain.Category, int, bool) {
 
 func categoryTestHandler(t *testing.T, service app.CategoryService) (http.Handler, *http.Cookie, string) {
 	t.Helper()
-	handler, err := NewHandler(testConfig(t, "127.0.0.1"), nil, service)
+	handler, err := NewHandler(testConfig(t, "127.0.0.1"), nil, service, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

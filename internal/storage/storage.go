@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gleison/peculi/internal/app"
@@ -64,6 +66,13 @@ func openStore(ctx context.Context, path config.DatabasePath) (*Store, error) {
 	if journal != "wal" {
 		return nil, errors.New("WAL unavailable")
 	}
+	var sqliteVersion string
+	if err := db.QueryRowContext(ctx, "SELECT sqlite_version()").Scan(&sqliteVersion); err != nil {
+		return nil, fmt.Errorf("SQLite version check: %w", err)
+	}
+	if !supportsGeneratedColumns(sqliteVersion) {
+		return nil, errors.New("SQLite 3.31.0 or newer is required for asset identity constraints")
+	}
 	if err := migrate(ctx, db, migrations); err != nil {
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -94,6 +103,22 @@ func retryBusy(ctx context.Context, operation func(context.Context) error) error
 		case <-timer.C:
 		}
 	}
+}
+
+func supportsGeneratedColumns(version string) bool {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	values := [3]int{}
+	for i, part := range parts {
+		value, err := strconv.Atoi(part)
+		if err != nil || value < 0 {
+			return false
+		}
+		values[i] = value
+	}
+	return values[0] > 3 || values[0] == 3 && (values[1] > 31 || values[1] == 31 && values[2] >= 0)
 }
 
 func databaseDSN(filename string) string {
