@@ -20,7 +20,7 @@ var layoutSections = []struct{ path, title string }{
 
 func layoutHandler(t *testing.T) (http.Handler, *http.Cookie, string) {
 	t.Helper()
-	h, err := NewHandler(testConfig(t, "127.0.0.1"), nil)
+	h, err := NewHandler(testConfig(t, "127.0.0.1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,7 @@ func testConfig(t *testing.T, host string) config.Config {
 func TestNavigationRoutesHeadersAndNoBusinessMutationEndpoint(t *testing.T) {
 	t.Setenv("BRAPI_TOKEN", "SYNTHETIC_PROVIDER_SENTINEL")
 	t.Setenv("ALPHAVANTAGE_API_KEY", "SYNTHETIC_PROVIDER_SENTINEL")
-	h, err := NewHandler(testConfig(t, "127.0.0.1"), nil)
+	h, err := NewHandler(testConfig(t, "127.0.0.1"), nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestNavigationRoutesHeadersAndNoBusinessMutationEndpoint(t *testing.T) {
 
 func TestIPv6AuthorityAndInitialization(t *testing.T) {
 	cfg := testConfig(t, "::1")
-	h, err := NewHandler(cfg, nil)
+	h, err := NewHandler(cfg, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,10 +84,10 @@ func TestIPv6AuthorityAndInitialization(t *testing.T) {
 	perform(t, h, r, 200)
 	r.Host = "::1:3333"
 	perform(t, h, r, 403)
-	if _, err := NewHandler(config.Config{}, nil); err == nil {
+	if _, err := NewHandler(config.Config{}, nil, nil, nil); err == nil {
 		t.Fatal("zero config accepted")
 	}
-	if _, err := NewHandler(cfg, failReader{}); err == nil {
+	if _, err := NewHandler(cfg, failReader{}, nil, nil); err == nil {
 		t.Fatal("entropy failure accepted")
 	}
 }
@@ -158,7 +158,7 @@ func testOptionsAsterisk(t *testing.T, oldDefault bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewHandler(cfg, nil)
+	handler, err := NewHandler(cfg, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

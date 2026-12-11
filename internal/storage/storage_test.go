@@ -87,23 +87,52 @@ func firstMigration(t *testing.T) fstest.MapFS {
 	return fstest.MapFS{"migrations/001_categories.sql": &fstest.MapFile{Data: data}}
 }
 
+func twoMigrations(t *testing.T) fstest.MapFS {
+	t.Helper()
+	first, err := migrations.ReadFile("migrations/001_categories.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := migrations.ReadFile("migrations/002_goals.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fstest.MapFS{"migrations/001_categories.sql": &fstest.MapFile{Data: first}, "migrations/002_goals.sql": &fstest.MapFile{Data: second}}
+}
+
+func TestGeneratedColumnVersionGate(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{{"3.30.9", false}, {"3.31.0", true}, {"3.40.1", true}, {"4.0.0", true}, {"unknown", false}} {
+		if got := supportsGeneratedColumns(tc.version); got != tc.want {
+			t.Errorf("supportsGeneratedColumns(%q)=%v want %v", tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestNewDatabaseAndUpgrade(t *testing.T) {
 	store := openTestStore(t)
-	assertCount(t, store.db, "schema_migrations", 2)
+	assertCount(t, store.db, "schema_migrations", 3)
 	assertCount(t, store.db, "categories", 0)
 	assertCount(t, store.db, "category_goals", 0)
 	db := rawTestDB(t)
 	if err := migrate(context.Background(), db, firstMigration(t)); err != nil {
 		t.Fatal(err)
 	}
-	execSQL(t, db, "INSERT INTO categories(code,name,archived) VALUES (?,?,?)", "original", "Preserved", false)
+	if err := migrate(context.Background(), db, twoMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(t, db, "INSERT INTO categories(id,code,name,archived) VALUES (7,?,?,?)", "original", "Preserved", true)
+	execSQL(t, db, "INSERT INTO category_goals(category_id,total,currency,target_date) VALUES (7,?,?,?)", "123.45", "USD", "2030-04-05")
 	if err := migrate(context.Background(), db, migrations); err != nil {
 		t.Fatal(err)
 	}
-	assertCount(t, db, "schema_migrations", 2)
-	var name string
-	if err := db.QueryRow("SELECT name FROM categories WHERE code=?", "original").Scan(&name); err != nil || name != "Preserved" {
-		t.Fatalf("upgrade lost row: %v", err)
+	assertCount(t, db, "schema_migrations", 3)
+	var code, name, currency, total, date string
+	var archived bool
+	if err := db.QueryRow(`SELECT c.code,c.name,c.archived,g.total,g.currency,g.target_date FROM categories c JOIN category_goals g ON g.category_id=c.id WHERE c.id=7`).Scan(&code, &name, &archived, &total, &currency, &date); err != nil || code != "original" || name != "Preserved" || !archived || total != "123.45" || currency != "USD" || date != "2030-04-05" {
+		t.Fatalf("upgrade changed category/goal data: %q %q %v %q %q %q %v", code, name, archived, total, currency, date, err)
 	}
 	if err := migrate(context.Background(), db, migrations); err != nil {
 		t.Fatal(err)
@@ -146,7 +175,7 @@ func TestMigrationWholeChainRollback(t *testing.T) {
 }
 
 func TestRejectInvalidMigrationSequences(t *testing.T) {
-	for _, versions := range [][]int{{2}, {1, 3}, {1, 2, 3}} {
+	for _, versions := range [][]int{{2}, {1, 3}, {1, 2, 4}} {
 		t.Run(fmt.Sprint(versions), func(t *testing.T) {
 			db := rawTestDB(t)
 			execSQL(t, db, "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY)")
@@ -309,7 +338,7 @@ func TestConcurrentOpenMigrateAndWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	assertCount(t, store.db, "schema_migrations", 2)
+	assertCount(t, store.db, "schema_migrations", 3)
 	assertCount(t, store.db, "categories", 12)
 }
 
@@ -360,7 +389,7 @@ func TestConcurrentProcesses(t *testing.T) {
 	}
 	defer store.Close()
 	assertCount(t, store.db, "categories", 4)
-	assertCount(t, store.db, "schema_migrations", 2)
+	assertCount(t, store.db, "schema_migrations", 3)
 }
 
 func TestFileSecurityAndEncodedFilename(t *testing.T) {

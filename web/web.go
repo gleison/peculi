@@ -17,10 +17,11 @@ var files embed.FS
 type Page struct{ template *template.Template }
 
 type PageData struct {
-	CSRFToken  string
-	Section    string
-	Form       FormData
-	Categories *CategoryPageData
+	CSRFToken   string
+	Section     string
+	Form        FormData
+	Categories  *CategoryPageData
+	Investments *InvestmentPageData
 }
 
 type FormData struct {
@@ -50,6 +51,33 @@ type CategoryFormView struct {
 	Code, Name, GoalTotal, GoalCurrency, GoalTargetDate string
 	Errors                                              map[string]string
 	GeneralError                                        string
+}
+
+type InvestmentPageData struct {
+	CSRFToken                    string
+	Investments                  []InvestmentView
+	Categories                   []CategoryView
+	Form                         InvestmentFormView
+	Current                      *InvestmentView
+	Notice                       string
+	Classes, Indexers, RateUnits []string
+}
+type InvestmentView struct {
+	ID                                                                                  int64
+	Code, Class, Name, Currency, LocationCountry, IssuerCountry, Exchange, Symbol, CNPJ string
+	TreasuryType, TreasuryMaturity, Category, Method, Identifiers                       string
+	CategoryID                                                                          int64
+	Contract                                                                            *ContractView
+}
+type ContractView struct {
+	Issuer, ContractedOn, Maturity, Indexer, Rate, RateUnit, Convention, CustomIndexer string
+}
+type InvestmentFormView struct {
+	Code, Class, Name, Currency, LocationCountry, IssuerCountry, Exchange, Symbol, CNPJ   string
+	IdentifierScheme, IdentifierValue, TreasuryType, TreasuryMaturity, CategoryID, Method string
+	Issuer, ContractedOn, Maturity, Indexer, Rate, RateUnit, Convention, CustomIndexer    string
+	Errors                                                                                map[string]string
+	GeneralError                                                                          string
 }
 
 type NavigationView struct {
@@ -92,6 +120,15 @@ func (p *Page) RenderCategories(w io.Writer, data CategoryPageData, fragment boo
 	name := "categories-fragment"
 	var buffer bytes.Buffer
 	if err := p.template.ExecuteTemplate(&buffer, name, data); err != nil {
+		return errors.New("page rendering failed")
+	}
+	_, err := buffer.WriteTo(w)
+	return err
+}
+
+func (p *Page) RenderInvestmentContent(w io.Writer, data InvestmentPageData) error {
+	var buffer bytes.Buffer
+	if err := p.template.ExecuteTemplate(&buffer, "investments-content", data); err != nil {
 		return errors.New("page rendering failed")
 	}
 	_, err := buffer.WriteTo(w)

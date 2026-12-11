@@ -17,7 +17,7 @@ import (
 )
 
 // A nil entropy reader selects crypto/rand.Reader.
-func NewHandler(cfg config.Config, entropy io.Reader, services ...app.CategoryService) (http.Handler, error) {
+func NewHandler(cfg config.Config, entropy io.Reader, categories app.CategoryService, investmentService app.InvestmentService) (http.Handler, error) {
 	if cfg.Authority() == "" {
 		return nil, errors.New("invalid configuration")
 	}
@@ -29,20 +29,20 @@ func NewHandler(cfg config.Config, entropy io.Reader, services ...app.CategorySe
 	if err != nil {
 		return nil, err
 	}
-	var service app.CategoryService
-	if len(services) > 0 {
-		service = services[0]
-	}
-	return security.wrap(routesWithCategories(page, service)), nil
+	return security.wrap(routesWithServices(page, categories, investmentService)), nil
 }
 
 type pageRenderer interface {
 	RenderPage(io.Writer, web.PageData, bool) error
 }
 
-func routes(page pageRenderer) http.Handler { return routesWithCategories(page, nil) }
+func routes(page pageRenderer) http.Handler { return routesWithServices(page, nil, nil) }
 
 func routesWithCategories(page pageRenderer, categories app.CategoryService) http.Handler {
+	return routesWithServices(page, categories, nil)
+}
+
+func routesWithServices(page pageRenderer, categories app.CategoryService, investments app.InvestmentService) http.Handler {
 	assets := web.Assets()
 	sections := map[string]string{
 		"/": "painel", "/investimentos": "investimentos", "/categorias": "categorias",
@@ -51,6 +51,15 @@ func routesWithCategories(page pageRenderer, categories app.CategoryService) htt
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodHead {
 			w = headResponseWriter{w}
+		}
+		if (r.URL.Path == "/investimentos" || strings.HasPrefix(r.URL.Path, "/investimentos/")) && investments != nil {
+			investmentPage, ok := page.(*web.Page)
+			if !ok {
+				http.Error(w, "internal server error", http.StatusInternalServerError)
+				return
+			}
+			serveInvestments(w, r, investmentPage, categories, investments)
+			return
 		}
 		if r.URL.Path == "/categorias" && categories != nil {
 			w.Header().Add("Vary", "HX-Request, HX-History-Restore-Request")

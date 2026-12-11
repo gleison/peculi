@@ -41,6 +41,10 @@
             {{template "categories-content" .Categories}}
         {{else if eq .Section "categorias"}}
             {{template "unavailable" .}}
+        {{else if and (eq .Section "investimentos") .Investments}}
+            {{template "investments-content" .Investments}}
+        {{else if eq .Section "investimentos"}}
+            {{template "unavailable" .}}
         {{else if eq .Section "componentes"}}
             {{template "component-demo" .}}
         {{else if eq .Section "painel"}}
@@ -134,5 +138,56 @@
     {{else}}
     <p>Nenhuma categoria cadastrada.</p>
     {{end}}
+</section>
+{{end}}
+
+{{define "investments-content"}}
+<section id="investimentos-conteudo" class="category-page">
+    {{if .Notice}}<p role="status" class="notice">{{.Notice}}</p>{{end}}
+    {{if .Form.GeneralError}}<p role="alert">{{.Form.GeneralError}}</p>{{end}}
+    {{if .Current}}
+        {{$asset := .Current}}
+        <article class="card">
+            <h2>{{.Current.Name}}</h2>
+            <p>Código: {{.Current.Code}} · {{.Current.Class}} · {{.Current.Currency}} · {{.Current.Method}}</p>
+            <p>Localização: {{.Current.LocationCountry}} · Emissor: {{.Current.IssuerCountry}} · Bolsa: {{.Current.Exchange}} · Símbolo: {{.Current.Symbol}} · CNPJ: {{.Current.CNPJ}} · Identificadores {{.Current.Identifiers}}</p>
+            {{if .Current.Contract}}<p>Emissor: {{.Current.Contract.Issuer}} · Contratação: {{.Current.Contract.ContractedOn}} · Vencimento: {{.Current.Contract.Maturity}} · Indexador: {{.Current.Contract.Indexer}} · Taxa: {{.Current.Contract.Rate}} {{.Current.Contract.RateUnit}} · Condições: {{.Current.Contract.Convention}} · Indexador customizado: {{.Current.Contract.CustomIndexer}}</p>{{end}}
+            {{if eq .Current.Class "TESOURO"}}<p>Tesouro: {{.Current.TreasuryType}} · Vencimento civil: {{.Current.TreasuryMaturity}}</p>{{end}}
+            <p>Categoria atual: {{.Current.Category}}</p>
+            <form method="post" action="/investimentos/{{$asset.ID}}/categoria" hx-post="/investimentos/{{$asset.ID}}/categoria" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <label>Nova categoria <select name="category_id" required>
+                    <option value="">Escolha</option>
+                    {{range $.Categories}}{{if not .Archived}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+                </select></label>
+                {{with index $.Form.Errors "category_id"}}<span role="alert">{{.}}</span>{{end}}
+                <button type="submit">Alterar categoria</button>
+            </form>
+        </article>
+    {{else}}
+    <h2>Novo investimento</h2>
+    <form method="post" action="/investimentos" hx-post="/investimentos" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <label>Código estável <input name="code" value="{{.Form.Code}}" required>{{with index .Form.Errors "code"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <label>Classe <select name="class" required>{{range $v := $.Classes}}<option value="{{$v}}"{{if eq $.Form.Class $v}} selected{{end}}>{{$v}}</option>{{end}}</select>{{with index .Form.Errors "class"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <label>Nome <input name="name" value="{{.Form.Name}}" required>{{with index .Form.Errors "name"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <label>Moeda <select name="currency"><option value="BRL"{{if or (eq .Form.Currency "") (eq .Form.Currency "BRL")}} selected{{end}}>BRL</option><option value="USD"{{if eq .Form.Currency "USD"}} selected{{end}}>USD</option></select></label>
+        <label>País de localização <input name="location_country" value="{{.Form.LocationCountry}}" maxlength="2"></label>
+        <label>País do emissor/domicílio <input name="issuer_country" value="{{.Form.IssuerCountry}}" maxlength="2"></label>
+        <label>Bolsa <input name="exchange" value="{{.Form.Exchange}}"></label><label>Símbolo <input name="symbol" value="{{.Form.Symbol}}"></label>
+        <label>CNPJ <input name="cnpj" value="{{.Form.CNPJ}}"></label>
+        <label>Identificador — esquema <input name="identifier_scheme" value="{{.Form.IdentifierScheme}}"></label><label>Identificador — valor <input name="identifier_value" value="{{.Form.IdentifierValue}}"></label>
+        <label>Tipo/nome oficial do Tesouro <input name="treasury_type" value="{{.Form.TreasuryType}}"></label><label>Vencimento do Tesouro <input type="date" name="treasury_maturity" value="{{.Form.TreasuryMaturity}}"></label>
+        <label>Método <select name="method"><option value="MANUAL"{{if or (eq .Form.Method "") (eq .Form.Method "MANUAL")}} selected{{end}}>MANUAL</option><option value="COTACAO"{{if eq .Form.Method "COTACAO"}} selected{{end}}>COTACAO</option><option value="ESTIMATIVA"{{if eq .Form.Method "ESTIMATIVA"}} selected{{end}}>ESTIMATIVA</option></select>{{with index .Form.Errors "method"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <label>Categoria <select name="category_id" required><option value="">Escolha</option>{{range .Categories}}{{if not .Archived}}<option value="{{.ID}}"{{if eq $.Form.CategoryID (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select>{{with index .Form.Errors "category_id"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <fieldset><legend>Contrato CDB</legend><label>Emissor <input name="issuer" value="{{.Form.Issuer}}"></label><label>Data de contratação <input type="date" name="contracted_on" value="{{.Form.ContractedOn}}"></label><label>Vencimento <input type="date" name="maturity" value="{{.Form.Maturity}}"></label>
+        <label>Indexador <select name="indexer"><option value="">—</option>{{range $v := $.Indexers}}<option value="{{$v}}"{{if eq $.Form.Indexer $v}} selected{{end}}>{{$v}}</option>{{end}}</select></label>
+        <label>Taxa decimal exata <input name="rate" inputmode="decimal" value="{{.Form.Rate}}"></label><label>Unidade explícita da taxa <input name="rate_unit" list="rate-units" value="{{.Form.RateUnit}}"><datalist id="rate-units">{{range $.RateUnits}}<option value="{{.}}">{{end}}</datalist></label>
+        <label>Condições/convenção contratual <textarea name="convention">{{.Form.Convention}}</textarea></label><label>Designação do indexador customizado <input name="custom_indexer" value="{{.Form.CustomIndexer}}"></label></fieldset>
+        <button type="submit">Salvar investimento</button>
+    </form>
+    {{end}}
+    <h2>Investimentos cadastrados</h2>
+    {{range .Investments}}<article class="card"><h3><a href="/investimentos/{{.ID}}" hx-get="/investimentos/{{.ID}}" hx-target="#page-content" hx-swap="outerHTML" hx-push-url="true">{{.Name}}</a></h3><p>{{.Code}} · {{.Class}} · {{.Currency}} · {{.Category}} · Localização {{.LocationCountry}} · Emissor {{.IssuerCountry}} · {{.Exchange}} {{.Symbol}} · CNPJ {{.CNPJ}} · Identificadores {{.Identifiers}}</p></article>{{else}}<p>Nenhum investimento cadastrado.</p>{{end}}
 </section>
 {{end}}
