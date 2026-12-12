@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/gleison/peculi/internal/app"
+	"github.com/gleison/peculi/internal/domain"
+	"github.com/gleison/peculi/internal/storage"
 )
 
 var regexpCSRF = regexp.MustCompile(`<meta name="csrf-token" content="([^"]+)">`)
@@ -59,20 +61,38 @@ func basicInvestmentForm(code, class string, category int64) url.Values {
 }
 
 func TestInvestmentSQLiteFullPageHTMXCreateDetailAndCategoryHistory(t *testing.T) {
-	h, categoryService := composedInvestmentHandler(t)
-	active, err := (*categoryService).Create(t.Context(), "current", "Current")
+	store, cfg, _ := openCategoryTestStore(t)
+	closed := false
+	t.Cleanup(func() {
+		if !closed {
+			_ = store.Close()
+		}
+	})
+	categoryService := app.NewCategoryService(store.Categories())
+	investmentService := app.NewInvestmentService(store.Investments())
+	h, err := NewHandler(cfg, nil, categoryService, investmentService)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := (*categoryService).Create(t.Context(), "other", "Other")
+	active, err := categoryService.Create(t.Context(), "current", "Current")
 	if err != nil {
 		t.Fatal(err)
 	}
-	archived, err := (*categoryService).Create(t.Context(), "old", "Archived")
+	other, err := categoryService.Create(t.Context(), "other", "Other")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (*categoryService).Archive(t.Context(), archived.ID); err != nil {
+	archived, err := categoryService.Create(t.Context(), "old", "Archived")
+	if err != nil {
+		t.Fatal(err)
+	}
+	date := domain.CivilDate("2032-02-29")
+	goal := &domain.Goal{Total: "100000000000000.01", Currency: domain.USD, TargetDate: &date}
+	archived, err = categoryService.SetGoal(t.Context(), archived.ID, goal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := categoryService.Archive(t.Context(), archived.ID); err != nil {
 		t.Fatal(err)
 	}
 	cookie, token := investmentSession(t, h)
@@ -140,6 +160,46 @@ func TestInvestmentSQLiteFullPageHTMXCreateDetailAndCategoryHistory(t *testing.T
 	final := perform(t, h, check, http.StatusOK)
 	if !strings.Contains(final.Body.String(), "Other") {
 		t.Fatal("safe detail GET changed current category")
+	}
+
+	before, err := investmentService.Get(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed = true
+	reopened, err := storage.Open(t.Context(), cfg.DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	reopenedCategories := app.NewCategoryService(reopened.Categories())
+	reopenedInvestments := app.NewInvestmentService(reopened.Investments())
+	if _, err := NewHandler(cfg, nil, reopenedCategories, reopenedInvestments); err != nil {
+		t.Fatal(err)
+	}
+	after, err := reopenedInvestments.Get(t.Context(), before.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ID != before.ID || after.Code != before.Code || after.CategoryID != other.ID || after.Asset.Symbol != before.Asset.Symbol || after.Asset.Symbol != "XYZ" || len(after.Asset.Identifiers) != len(before.Asset.Identifiers) || len(after.Asset.Identifiers) != 1 || after.Asset.Identifiers[0] != before.Asset.Identifiers[0] {
+		t.Fatalf("investment identity or reassignment changed after reopen: before=%#v after=%#v", before, after)
+	}
+	persistedCategories, err := reopenedCategories.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var persisted domain.Category
+	for _, category := range persistedCategories {
+		if category.ID == archived.ID {
+			persisted = category
+			break
+		}
+	}
+	if persisted.ID != archived.ID || persisted.Code != archived.Code || persisted.Name != archived.Name || !persisted.Archived || persisted.Goal == nil || persisted.Goal.Total != goal.Total || persisted.Goal.Currency != goal.Currency || persisted.Goal.TargetDate == nil || *persisted.Goal.TargetDate != *goal.TargetDate {
+		t.Fatalf("archived category/goal changed after reopen: %#v", persisted)
 	}
 }
 
