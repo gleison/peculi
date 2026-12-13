@@ -66,8 +66,22 @@ type InvestmentView struct {
 	ID                                                                                  int64
 	Code, Class, Name, Currency, LocationCountry, IssuerCountry, Exchange, Symbol, CNPJ string
 	TreasuryType, TreasuryMaturity, Category, Method, Identifiers                       string
+	PositionQuantity, PositionCost                                                      string
 	CategoryID                                                                          int64
 	Contract                                                                            *ContractView
+	Movements                                                                           []MovementView
+	MovementForm                                                                        MovementFormView
+	MovementError                                                                       string
+}
+type MovementFormView struct {
+	Source, ExternalID, Type, EffectiveDate, Order, Quantity, UnitPrice, Gross, Currency string
+	Fees, TaxWithheld, NegotiationDate, SettlementDate, Notes                            string
+}
+
+type MovementView struct {
+	Source, ExternalID, Type, EffectiveDate, NegotiationDate, SettlementDate string
+	Order                                                                    int64
+	Quantity, UnitPrice, Gross, Fees, TaxWithheld, Currency, Notes           string
 }
 type ContractView struct {
 	Issuer, ContractedOn, Maturity, Indexer, Rate, RateUnit, Convention, CustomIndexer string

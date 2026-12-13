@@ -203,6 +203,67 @@ func TestInvestmentSQLiteFullPageHTMXCreateDetailAndCategoryHistory(t *testing.T
 	}
 }
 
+func TestMovementHTTPRoundTripSecurityIdempotencyAndPosition(t *testing.T) {
+	store, cfg, _ := openCategoryTestStore(t)
+	defer store.Close()
+	categories := app.NewCategoryService(store.Categories())
+	category, err := categories.Create(t.Context(), "trades", "Trades")
+	if err != nil {
+		t.Fatal(err)
+	}
+	investments := app.NewInvestmentService(store.Investments())
+	investment, err := investments.Create(t.Context(), domain.Investment{Code: "movement-http", CategoryID: category.ID, State: domain.InvestmentOpen, Method: domain.ValuationMANUAL, Asset: domain.Asset{Class: domain.AssetETF, Name: "Movement ETF", Currency: domain.BRL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	movements := app.NewMovementService(store.Movements(), store.Investments())
+	h, err := NewHandler(cfg, nil, categories, investments, movements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, token := investmentSession(t, h)
+	values := url.Values{"source": {"manual"}, "external_id": {"http-trade-1"}, "type": {"COMPRA"}, "date": {"2025-01-02"}, "order": {"1"}, "quantity": {"2"}, "unit_price": {"100"}, "gross": {"200"}, "currency": {"BRL"}, "fees": {"2.50"}, "tax_withheld": {"1.25"}, "negotiation_date": {"2025-01-02"}, "settlement_date": {"2025-01-03"}, "notes": {"manuala"}}
+	path := "/investimentos/" + strconvFormat(investment.ID) + "/movimentacoes"
+	created := perform(t, h, investmentFormRequest(http.MethodPost, path, values, cookie, token, true), http.StatusOK)
+	if !strings.Contains(created.Body.String(), "Quantidade: 2") || !strings.Contains(created.Body.String(), "imposto retido 1.25") {
+		t.Fatalf("movement detail omitted position or tax: %s", created.Body.String())
+	}
+	retry := perform(t, h, investmentFormRequest(http.MethodPost, path, values, cookie, token, false), http.StatusSeeOther)
+	if retry.Header().Get("Location") != "/investimentos/"+strconvFormat(investment.ID)+"?notice=saved" {
+		t.Fatalf("retry location=%q", retry.Header().Get("Location"))
+	}
+	items, err := movements.List(t.Context(), investment.ID)
+	if err != nil || len(items) != 1 || items[0].TaxWithheld == nil || *items[0].TaxWithheld != domain.Money("1.25") {
+		t.Fatalf("persisted movement=%#v err=%v", items, err)
+	}
+	invalid := url.Values{}
+	for key, submitted := range values {
+		invalid[key] = append([]string(nil), submitted...)
+	}
+	invalid.Set("external_id", "http-invalid")
+	invalid.Set("quantity", "-1")
+	errorResponse := perform(t, h, investmentFormRequest(http.MethodPost, path, invalid, cookie, token, true), http.StatusUnprocessableEntity)
+	assertInvestmentMutationFragment(t, errorResponse.Body.String())
+	if !strings.Contains(errorResponse.Body.String(), `value="-1"`) || !strings.Contains(errorResponse.Body.String(), `role="alert"`) {
+		t.Fatalf("validation response did not preserve form: %s", errorResponse.Body.String())
+	}
+	badOrigin := investmentFormRequest(http.MethodPost, path, values, cookie, token, false)
+	badOrigin.Header.Set("Origin", "http://evil.test")
+	perform(t, h, badOrigin, http.StatusForbidden)
+	missingCSRF := investmentFormRequest(http.MethodPost, path, values, cookie, "invalid", false)
+	perform(t, h, missingCSRF, http.StatusForbidden)
+	large := request(http.MethodPost, strings.Repeat("x", int(BodyLimit+1)))
+	large.URL.Path = path
+	large.AddCookie(cookie)
+	large.Header.Set("Origin", "http://"+testAuthority)
+	large.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	large.Header.Set("X-CSRF-Token", token)
+	perform(t, h, large, http.StatusRequestEntityTooLarge)
+	wrongMethod := request(http.MethodGet, "")
+	wrongMethod.URL.Path = path
+	perform(t, h, wrongMethod, http.StatusMethodNotAllowed)
+}
+
 func assertInvestmentMutationFragment(t *testing.T, body string) {
 	t.Helper()
 	body = strings.TrimSpace(body)
@@ -252,6 +313,9 @@ func TestInvestmentSQLiteCDBTermsRoundTripConflictRetentionAndNativeRedirect(t *
 		if !strings.Contains(detail, field) {
 			t.Errorf("escaped detail lost %q: %s", field, detail)
 		}
+	}
+	if strings.Contains(detail, "Posição acompanhada") || strings.Contains(detail, "Registrar compra ou venda") {
+		t.Fatalf("quantity movement controls rendered for CDB: %s", detail)
 	}
 
 	invalid := basicInvestmentForm("bad-method", "CDB", category.ID)
