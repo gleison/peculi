@@ -18,7 +18,7 @@ var investmentClasses = []string{"ACAO", "FII", "ETF", "STOCK", "REIT", "TESOURO
 var cdbIndexers = []string{"CDI_PERCENT", "PREFIXADO_ANUAL", "IPCA_PLUS", "OUTRO_MANUAL"}
 var cdbRateUnits = []string{"PERCENT_OF_CDI", "ANNUAL_PERCENT", "ANNUAL_SPREAD_PERCENT"}
 
-func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, categories app.CategoryService, service app.InvestmentService) {
+func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, categories app.CategoryService, service app.InvestmentService, movementService app.MovementService) {
 	fragment := r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true"
 	if categories == nil {
 		investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
@@ -75,6 +75,46 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/investimentos/"), "/")
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "movimentacoes" {
+		if movementService == nil || r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		id, ok := pathID(parts[0])
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		values, err := readStrictForm(w, r, movementFields)
+		if err != nil {
+			return
+		}
+		candidate, validation := movementFromForm(values, id)
+		if validation != "" {
+			renderMovementFailure(w, r, page, categories, service, movementService, id, values, validation, http.StatusUnprocessableEntity)
+			return
+		}
+		if _, err = movementService.Create(r.Context(), candidate); err != nil {
+			if errors.Is(err, app.ErrShortPosition) || errors.Is(err, app.ErrInvalidMovement) || errors.Is(err, app.ErrConflict) {
+				renderMovementFailure(w, r, page, categories, service, movementService, id, values, "movimentação inválida ou já registrada", http.StatusUnprocessableEntity)
+				return
+			}
+			if errors.Is(err, app.ErrNotFound) {
+				http.NotFound(w, r)
+				return
+			}
+			investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+			return
+		}
+		if fragment {
+			r.URL.Path = "/investimentos/" + strconv.FormatInt(id, 10)
+			r.Method = http.MethodGet
+			serveInvestments(w, r, page, categories, service, movementService)
+			return
+		}
+		http.Redirect(w, r, "/investimentos/"+strconv.FormatInt(id, 10)+"?notice=saved", http.StatusSeeOther)
+		return
+	}
 	if len(parts) == 1 && parts[0] != "" {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			methodNotAllowed(w, "GET, HEAD")
@@ -100,6 +140,12 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 			return
 		}
 		view := investmentView(item, data.Categories)
+		if movementService != nil && supportsQuantityMovements(item.Asset.Class) {
+			if err := populateMovementView(r, movementService, id, &view); err != nil {
+				investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+				return
+			}
+		}
 		data.Current = &view
 		renderInvestmentPage(w, page, data, fragment, http.StatusOK)
 		return
@@ -199,6 +245,64 @@ func readStrictForm(w http.ResponseWriter, r *http.Request, allowed map[string]b
 	return r.PostForm, nil
 }
 
+var movementFields = map[string]bool{"source": true, "external_id": true, "type": true, "date": true, "order": true, "quantity": true, "unit_price": true, "gross": true, "currency": true, "fees": true, "tax_withheld": true, "negotiation_date": true, "settlement_date": true, "notes": true, "csrf_token": true}
+
+func movementFromForm(v url.Values, investmentID int64) (domain.Movement, string) {
+	date, err := domain.ParseCivilDate(v.Get("date"))
+	if err != nil {
+		return domain.Movement{}, "data civil inválida"
+	}
+	order, err := strconv.ParseInt(v.Get("order"), 10, 64)
+	if err != nil || order <= 0 {
+		return domain.Movement{}, "ordem inválida"
+	}
+	q, err := domain.ParseQuantity(v.Get("quantity"))
+	if err != nil {
+		return domain.Movement{}, "quantidade inválida"
+	}
+	gross, err := domain.ParseMoney(v.Get("gross"))
+	if err != nil {
+		return domain.Movement{}, "bruto inválido"
+	}
+	m := domain.Movement{InvestmentID: investmentID, Source: v.Get("source"), ExternalID: v.Get("external_id"), Type: domain.MovementType(v.Get("type")), EffectiveDate: date, Order: order, Quantity: q, Gross: gross, Currency: domain.Currency(v.Get("currency")), Notes: v.Get("notes")}
+	if v.Get("unit_price") != "" {
+		p, e := domain.ParsePrice(v.Get("unit_price"))
+		if e != nil {
+			return domain.Movement{}, "preço inválido"
+		}
+		m.UnitPrice = &p
+	}
+	if v.Get("fees") != "" {
+		f, e := domain.ParseMoney(v.Get("fees"))
+		if e != nil {
+			return domain.Movement{}, "taxas inválidas"
+		}
+		m.Fees = &f
+	}
+	if v.Get("tax_withheld") != "" {
+		tax, e := domain.ParseMoney(v.Get("tax_withheld"))
+		if e != nil {
+			return domain.Movement{}, "imposto retido inválido"
+		}
+		m.TaxWithheld = &tax
+	}
+	if value := v.Get("negotiation_date"); value != "" {
+		d, e := domain.ParseCivilDate(value)
+		if e != nil {
+			return domain.Movement{}, "data de negociação inválida"
+		}
+		m.NegotiationDate = &d
+	}
+	if value := v.Get("settlement_date"); value != "" {
+		d, e := domain.ParseCivilDate(value)
+		if e != nil {
+			return domain.Movement{}, "data de liquidação inválida"
+		}
+		m.SettlementDate = &d
+	}
+	return m, ""
+}
+
 var investmentFields = map[string]bool{"code": true, "class": true, "name": true, "currency": true, "location_country": true, "issuer_country": true, "exchange": true, "symbol": true, "cnpj": true, "identifier_scheme": true, "identifier_value": true, "treasury_type": true, "treasury_maturity": true, "category_id": true, "method": true, "issuer": true, "contracted_on": true, "maturity": true, "indexer": true, "rate": true, "rate_unit": true, "convention": true, "custom_indexer": true, "csrf_token": true}
 
 func readInvestmentForm(w http.ResponseWriter, r *http.Request) (web.InvestmentFormView, error) {
@@ -255,6 +359,81 @@ func investmentPage(r *http.Request, categories app.CategoryService, service app
 	}
 	return d, nil
 }
+func populateMovementView(r *http.Request, service app.MovementService, id int64, view *web.InvestmentView) error {
+	position, err := service.Position(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	movements, err := service.List(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	view.PositionQuantity = position.Quantity.String()
+	view.PositionCost = position.Cost.String()
+	for _, movement := range movements {
+		item := web.MovementView{Source: movement.Source, ExternalID: movement.ExternalID, Type: string(movement.Type), EffectiveDate: string(movement.EffectiveDate), Order: movement.Order, Quantity: string(movement.Quantity), Gross: string(movement.Gross), Currency: string(movement.Currency), Notes: movement.Notes}
+		if movement.UnitPrice != nil {
+			item.UnitPrice = string(*movement.UnitPrice)
+		}
+		if movement.Fees != nil {
+			item.Fees = string(*movement.Fees)
+		}
+		if movement.TaxWithheld != nil {
+			item.TaxWithheld = string(*movement.TaxWithheld)
+		}
+		if movement.NegotiationDate != nil {
+			item.NegotiationDate = string(*movement.NegotiationDate)
+		}
+		if movement.SettlementDate != nil {
+			item.SettlementDate = string(*movement.SettlementDate)
+		}
+		view.Movements = append(view.Movements, item)
+	}
+	return nil
+}
+
+func renderMovementFailure(w http.ResponseWriter, r *http.Request, page *web.Page, categories app.CategoryService, investments app.InvestmentService, movements app.MovementService, id int64, values url.Values, message string, status int) {
+	item, err := investments.Get(r.Context(), id)
+	if err != nil {
+		investmentFailure(w, r, page, false, http.StatusInternalServerError)
+		return
+	}
+	data, err := investmentPage(r, categories, investments)
+	if err != nil {
+		investmentFailure(w, r, page, false, http.StatusInternalServerError)
+		return
+	}
+	view := investmentView(item, data.Categories)
+	if supportsQuantityMovements(item.Asset.Class) {
+		if err := populateMovementView(r, movements, id, &view); err != nil {
+			investmentFailure(w, r, page, false, http.StatusInternalServerError)
+			return
+		}
+	}
+	view.MovementError = message
+	view.MovementForm = movementFormView(values)
+	data.Current = &view
+	fragment := r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true"
+	if fragment {
+		renderInvestmentMutationPage(w, page, data, status)
+		return
+	}
+	renderInvestmentPage(w, page, data, false, status)
+}
+
+func movementFormView(v url.Values) web.MovementFormView {
+	return web.MovementFormView{Source: v.Get("source"), ExternalID: v.Get("external_id"), Type: v.Get("type"), EffectiveDate: v.Get("date"), Order: v.Get("order"), Quantity: v.Get("quantity"), UnitPrice: v.Get("unit_price"), Gross: v.Get("gross"), Currency: v.Get("currency"), Fees: v.Get("fees"), TaxWithheld: v.Get("tax_withheld"), NegotiationDate: v.Get("negotiation_date"), SettlementDate: v.Get("settlement_date"), Notes: v.Get("notes")}
+}
+
+func supportsQuantityMovements(class domain.AssetClass) bool {
+	switch class {
+	case domain.AssetACAO, domain.AssetFII, domain.AssetETF, domain.AssetSTOCK, domain.AssetREIT, domain.AssetTESOURO:
+		return true
+	default:
+		return false
+	}
+}
+
 func investmentView(i domain.Investment, cats []web.CategoryView) web.InvestmentView {
 	v := web.InvestmentView{ID: i.ID, Code: i.Code, Class: string(i.Asset.Class), Name: i.Asset.Name, Currency: string(i.Asset.Currency), LocationCountry: i.Asset.LocationCountry, IssuerCountry: i.Asset.IssuerCountry, Exchange: i.Asset.Exchange, Symbol: i.Asset.Symbol, CNPJ: i.Asset.CNPJ, TreasuryType: i.Asset.TreasuryType, TreasuryMaturity: string(i.Asset.TreasuryMaturity), CategoryID: i.CategoryID, Method: string(i.Method)}
 	for _, identifier := range i.Asset.Identifiers {

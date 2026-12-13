@@ -53,7 +53,7 @@
                 <span class="badge">Base local</span>
                 <h2 id="foundation-heading">O começo do seu espaço</h2>
                 <p>Base local para acompanhamento de investimentos.</p>
-                <p>Cadastros, movimentações e armazenamento ainda não estão disponíveis.</p>
+                <p>Cadastre ativos e registre compras e vendas; posições são calculadas por custo médio ponderado.</p>
                 <a class="button" href="/componentes" hx-get="/componentes" hx-target="#page-content" hx-swap="outerHTML" hx-push-url="true">Explorar componentes</a>
             </section>
         {{else}}
@@ -154,6 +154,8 @@
             {{if .Current.Contract}}<p>Emissor: {{.Current.Contract.Issuer}} · Contratação: {{.Current.Contract.ContractedOn}} · Vencimento: {{.Current.Contract.Maturity}} · Indexador: {{.Current.Contract.Indexer}} · Taxa: {{.Current.Contract.Rate}} {{.Current.Contract.RateUnit}} · Condições: {{.Current.Contract.Convention}} · Indexador customizado: {{.Current.Contract.CustomIndexer}}</p>{{end}}
             {{if eq .Current.Class "TESOURO"}}<p>Tesouro: {{.Current.TreasuryType}} · Vencimento civil: {{.Current.TreasuryMaturity}}</p>{{end}}
             <p>Categoria atual: {{.Current.Category}}</p>
+            {{if or (eq .Current.Class "ACAO") (eq .Current.Class "FII") (eq .Current.Class "ETF") (eq .Current.Class "STOCK") (eq .Current.Class "REIT") (eq .Current.Class "TESOURO")}}<h3>Posição acompanhada</h3><p>Quantidade: {{.Current.PositionQuantity}} · Custo remanescente: {{.Current.PositionCost}} {{.Current.Currency}}</p>{{end}}
+            {{if .Current.Movements}}<h3>Movimentações</h3><ul>{{range .Current.Movements}}<li>{{.EffectiveDate}} #{{.Order}} · {{.Type}} · quantidade {{.Quantity}}{{if .UnitPrice}} · preço {{.UnitPrice}}{{end}} · bruto {{.Gross}} {{.Currency}}{{if .Fees}} · taxas {{.Fees}}{{end}}{{if .TaxWithheld}} · imposto retido {{.TaxWithheld}}{{end}}{{if .NegotiationDate}} · negociação {{.NegotiationDate}}{{end}}{{if .SettlementDate}} · liquidação {{.SettlementDate}}{{end}}</li>{{end}}</ul>{{end}}
             <form method="post" action="/investimentos/{{$asset.ID}}/categoria" hx-post="/investimentos/{{$asset.ID}}/categoria" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                 <label>Nova categoria <select name="category_id" required>
@@ -163,6 +165,22 @@
                 {{with index $.Form.Errors "category_id"}}<span role="alert">{{.}}</span>{{end}}
                 <button type="submit">Alterar categoria</button>
             </form>
+            {{if .Current.MovementError}}<p role="alert">{{.Current.MovementError}}</p>{{end}}
+            {{if or (eq .Current.Class "ACAO") (eq .Current.Class "FII") (eq .Current.Class "ETF") (eq .Current.Class "STOCK") (eq .Current.Class "REIT") (eq .Current.Class "TESOURO")}}
+            <h3>Registrar compra ou venda</h3>
+            {{$movement := .Current.MovementForm}}
+            <form method="post" action="/investimentos/{{$asset.ID}}/movimentacoes" hx-post="/investimentos/{{$asset.ID}}/movimentacoes" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <input type="hidden" name="source" value="manual"><input type="hidden" name="currency" value="{{$asset.Currency}}">
+                <label>Identificador da submissão <input name="external_id" value="{{$movement.ExternalID}}" required></label>
+                <label>Tipo <select name="type"><option value="COMPRA"{{if eq $movement.Type "COMPRA"}} selected{{end}}>COMPRA</option><option value="VENDA"{{if eq $movement.Type "VENDA"}} selected{{end}}>VENDA</option></select></label>
+                <label>Data efetiva <input type="date" name="date" value="{{$movement.EffectiveDate}}" required></label><label>Ordem no dia <input type="number" name="order" min="1" value="{{$movement.Order}}" required></label>
+                <label>Quantidade <input name="quantity" value="{{$movement.Quantity}}" inputmode="decimal" required></label><label>Preço unitário <input name="unit_price" value="{{$movement.UnitPrice}}" inputmode="decimal"></label>
+                <label>Valor bruto <input name="gross" value="{{$movement.Gross}}" inputmode="decimal" required></label><label>Taxas atribuíveis <input name="fees" value="{{$movement.Fees}}" inputmode="decimal"></label><label>Imposto retido <input name="tax_withheld" value="{{$movement.TaxWithheld}}" inputmode="decimal"></label>
+                <label>Data de negociação <input type="date" name="negotiation_date" value="{{$movement.NegotiationDate}}"></label><label>Data de liquidação <input type="date" name="settlement_date" value="{{$movement.SettlementDate}}"></label>
+                <label>Observações <textarea name="notes">{{$movement.Notes}}</textarea></label><button type="submit">Registrar movimentação</button>
+            </form>
+            {{end}}
         </article>
     {{else}}
     <h2>Novo investimento</h2>

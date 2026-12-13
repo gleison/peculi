@@ -17,7 +17,7 @@ import (
 )
 
 // A nil entropy reader selects crypto/rand.Reader.
-func NewHandler(cfg config.Config, entropy io.Reader, categories app.CategoryService, investmentService app.InvestmentService) (http.Handler, error) {
+func NewHandler(cfg config.Config, entropy io.Reader, categories app.CategoryService, investmentService app.InvestmentService, movementServices ...app.MovementService) (http.Handler, error) {
 	if cfg.Authority() == "" {
 		return nil, errors.New("invalid configuration")
 	}
@@ -29,7 +29,7 @@ func NewHandler(cfg config.Config, entropy io.Reader, categories app.CategorySer
 	if err != nil {
 		return nil, err
 	}
-	return security.wrap(routesWithServices(page, categories, investmentService)), nil
+	return security.wrap(routesWithServices(page, categories, investmentService, movementServices...)), nil
 }
 
 type pageRenderer interface {
@@ -42,7 +42,11 @@ func routesWithCategories(page pageRenderer, categories app.CategoryService) htt
 	return routesWithServices(page, categories, nil)
 }
 
-func routesWithServices(page pageRenderer, categories app.CategoryService, investments app.InvestmentService) http.Handler {
+func routesWithServices(page pageRenderer, categories app.CategoryService, investments app.InvestmentService, movementServices ...app.MovementService) http.Handler {
+	var movements app.MovementService
+	if len(movementServices) > 0 {
+		movements = movementServices[0]
+	}
 	assets := web.Assets()
 	sections := map[string]string{
 		"/": "painel", "/investimentos": "investimentos", "/categorias": "categorias",
@@ -58,7 +62,7 @@ func routesWithServices(page pageRenderer, categories app.CategoryService, inves
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 				return
 			}
-			serveInvestments(w, r, investmentPage, categories, investments)
+			serveInvestments(w, r, investmentPage, categories, investments, movements)
 			return
 		}
 		if r.URL.Path == "/categorias" && categories != nil {

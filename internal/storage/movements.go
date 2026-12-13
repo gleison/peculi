@@ -1,0 +1,206 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"github.com/gleison/peculi/internal/app"
+	"github.com/gleison/peculi/internal/domain"
+	"reflect"
+)
+
+type movementStore struct{ db *sql.DB }
+
+var _ app.MovementRepository = (*movementStore)(nil)
+
+func (s *Store) Movements() app.MovementRepository { return &movementStore{db: s.db} }
+
+func movementArgs(m domain.Movement) []any {
+	var negotiation, settlement, price, fees, tax any
+	if m.NegotiationDate != nil {
+		negotiation = string(*m.NegotiationDate)
+	}
+	if m.SettlementDate != nil {
+		settlement = string(*m.SettlementDate)
+	}
+	if m.UnitPrice != nil {
+		price = string(*m.UnitPrice)
+	}
+	if m.Fees != nil {
+		fees = string(*m.Fees)
+	}
+	if m.TaxWithheld != nil {
+		tax = string(*m.TaxWithheld)
+	}
+	return []any{m.ID, m.InvestmentID, m.Source, m.ExternalID, string(m.Type), string(m.EffectiveDate), m.Order, negotiation, settlement, string(m.Quantity), price, string(m.Gross), string(m.Currency), fees, tax, m.Notes}
+}
+func loadMovement(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id int64) (domain.Movement, error) {
+	var m domain.Movement
+	var nd, sd, price, fees, tax sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT id,investment_id,source,external_id,movement_type,effective_date,movement_order,negotiation_date,settlement_date,quantity,unit_price,gross,currency,fees,tax_withheld,notes FROM movements WHERE id=?`, id).Scan(&m.ID, &m.InvestmentID, &m.Source, &m.ExternalID, &m.Type, &m.EffectiveDate, &m.Order, &nd, &sd, &m.Quantity, &price, &m.Gross, &m.Currency, &fees, &tax, &m.Notes)
+	if err != nil {
+		return domain.Movement{}, storageError(err)
+	}
+	if nd.Valid {
+		v := domain.CivilDate(nd.String)
+		m.NegotiationDate = &v
+	}
+	if sd.Valid {
+		v := domain.CivilDate(sd.String)
+		m.SettlementDate = &v
+	}
+	if price.Valid {
+		v := domain.Price(price.String)
+		m.UnitPrice = &v
+	}
+	if fees.Valid {
+		v := domain.Money(fees.String)
+		m.Fees = &v
+	}
+	if tax.Valid {
+		v := domain.Money(tax.String)
+		m.TaxWithheld = &v
+	}
+	return m, nil
+}
+
+type movementQuery interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func loadMovements(ctx context.Context, q movementQuery, id int64) ([]domain.Movement, error) {
+	rows, e := q.QueryContext(ctx, `SELECT id FROM movements WHERE investment_id=? ORDER BY effective_date,movement_order,id`, id)
+	if e != nil {
+		return nil, storageError(e)
+	}
+	defer rows.Close()
+	var result []domain.Movement
+	for rows.Next() {
+		var mid int64
+		if e = rows.Scan(&mid); e != nil {
+			return nil, storageError(e)
+		}
+		m, e := loadMovement(ctx, q, mid)
+		if e != nil {
+			return nil, e
+		}
+		result = append(result, m)
+	}
+	return result, storageError(rows.Err())
+}
+
+func (r *movementStore) CreateMovement(ctx context.Context, candidate domain.Movement) (domain.Movement, error) {
+	if candidate.ID != 0 {
+		return domain.Movement{}, app.ErrInvalidMovement
+	}
+	tx, e := r.db.BeginTx(ctx, nil)
+	if e != nil {
+		return domain.Movement{}, storageError(e)
+	}
+	defer tx.Rollback()
+	var existingID int64
+	e = tx.QueryRowContext(ctx, "SELECT id FROM movements WHERE source=? AND investment_id=? AND external_id=?", candidate.Source, candidate.InvestmentID, candidate.ExternalID).Scan(&existingID)
+	if e == nil {
+		old, e := loadMovement(ctx, tx, existingID)
+		if e != nil {
+			return domain.Movement{}, e
+		}
+		candidate.ID = old.ID
+		if !reflect.DeepEqual(old, candidate) {
+			return domain.Movement{}, app.ErrConflict
+		}
+		return old, nil
+	}
+	if !errors.Is(e, sql.ErrNoRows) {
+		return domain.Movement{}, storageError(e)
+	}
+	var currency domain.Currency
+	var class domain.AssetClass
+	if e = tx.QueryRowContext(ctx, "SELECT a.currency, a.asset_class FROM investments i JOIN assets a ON a.id=i.asset_id WHERE i.id=?", candidate.InvestmentID).Scan(&currency, &class); e != nil {
+		return domain.Movement{}, storageError(e)
+	}
+	if !supportsQuantityMovements(class) {
+		return domain.Movement{}, app.ErrInvalidMovement
+	}
+	if e = candidate.Validate(currency); e != nil {
+		return domain.Movement{}, app.ErrInvalidMovement
+	}
+	items, e := loadMovements(ctx, tx, candidate.InvestmentID)
+	if e != nil {
+		return domain.Movement{}, e
+	}
+	items = append(items, candidate)
+	zero := domain.DecimalForZero()
+	if _, e = domain.ApplyMovements(zero, currency, items); e != nil {
+		if errors.Is(e, domain.ErrShortPosition) {
+			return domain.Movement{}, app.ErrShortPosition
+		}
+		return domain.Movement{}, app.ErrInvalidMovement
+	}
+	args := movementArgs(candidate)[1:]
+	result, e := tx.ExecContext(ctx, `INSERT INTO movements(investment_id,source,external_id,movement_type,effective_date,movement_order,negotiation_date,settlement_date,quantity,unit_price,gross,currency,fees,tax_withheld,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args...)
+	if e != nil {
+		if errors.Is(storageError(e), app.ErrConflict) {
+			if lookupErr := tx.QueryRowContext(ctx, "SELECT id FROM movements WHERE source=? AND investment_id=? AND external_id=?", candidate.Source, candidate.InvestmentID, candidate.ExternalID).Scan(&candidate.ID); lookupErr == nil {
+				old, loadErr := loadMovement(ctx, tx, candidate.ID)
+				if loadErr != nil {
+					return domain.Movement{}, loadErr
+				}
+				if reflect.DeepEqual(old, candidate) {
+					return old, nil
+				}
+				return domain.Movement{}, app.ErrConflict
+			}
+		}
+		return domain.Movement{}, storageError(e)
+	}
+	candidate.ID, e = result.LastInsertId()
+	if e != nil {
+		return domain.Movement{}, storageError(e)
+	}
+	if e = tx.Commit(); e != nil {
+		return domain.Movement{}, storageError(e)
+	}
+	return candidate, nil
+}
+func (r *movementStore) ListMovements(ctx context.Context, id int64) ([]domain.Movement, error) {
+	if _, err := r.quantityInvestment(ctx, id); err != nil {
+		return nil, err
+	}
+	return loadMovements(ctx, r.db, id)
+}
+func supportsQuantityMovements(class domain.AssetClass) bool {
+	switch class {
+	case domain.AssetACAO, domain.AssetFII, domain.AssetETF, domain.AssetSTOCK, domain.AssetREIT, domain.AssetTESOURO:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r *movementStore) Position(ctx context.Context, id int64) (domain.Position, error) {
+	currency, err := r.quantityInvestment(ctx, id)
+	if err != nil {
+		return domain.Position{}, err
+	}
+	items, err := loadMovements(ctx, r.db, id)
+	if err != nil {
+		return domain.Position{}, err
+	}
+	return domain.ApplyMovements(domain.DecimalForZero(), currency, items)
+}
+
+func (r *movementStore) quantityInvestment(ctx context.Context, id int64) (domain.Currency, error) {
+	var currency domain.Currency
+	var class domain.AssetClass
+	if err := r.db.QueryRowContext(ctx, "SELECT a.currency, a.asset_class FROM investments i JOIN assets a ON a.id=i.asset_id WHERE i.id=?", id).Scan(&currency, &class); err != nil {
+		return "", storageError(err)
+	}
+	if !supportsQuantityMovements(class) {
+		return "", app.ErrInvalidMovement
+	}
+	return currency, nil
+}

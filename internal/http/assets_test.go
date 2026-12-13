@@ -9,6 +9,27 @@ import (
 	"github.com/gleison/peculi/web"
 )
 
+func TestMovementFormRetainsTaxWithheldAndOptionalDates(t *testing.T) {
+	values := url.Values{
+		"source": {"manual"}, "external_id": {"trade-1"}, "type": {"COMPRA"},
+		"date": {"2025-01-02"}, "order": {"1"}, "quantity": {"1.5"},
+		"unit_price": {"100"}, "gross": {"150"}, "currency": {"BRL"},
+		"fees": {"2.50"}, "tax_withheld": {"1.25"},
+		"negotiation_date": {"2025-01-02"}, "settlement_date": {"2025-01-03"},
+		"notes": {"retenção conhecida"},
+	}
+	movement, message := movementFromForm(values, 9)
+	if message != "" {
+		t.Fatal(message)
+	}
+	if movement.TaxWithheld == nil || *movement.TaxWithheld != domain.Money("1.25") || movement.Fees == nil || *movement.Fees != domain.Money("2.50") {
+		t.Fatalf("optional monetary fields lost: %#v", movement)
+	}
+	if movement.NegotiationDate == nil || movement.SettlementDate == nil || string(*movement.SettlementDate) != "2025-01-03" {
+		t.Fatalf("optional dates lost: %#v", movement)
+	}
+}
+
 func TestInvestmentFormCompatibilityMatrix(t *testing.T) {
 	valid := []struct {
 		class    string
