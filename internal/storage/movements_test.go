@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"github.com/gleison/peculi/internal/app"
 	"github.com/gleison/peculi/internal/domain"
@@ -10,7 +12,8 @@ import (
 )
 
 func movementForStorage(id string, investment int64, typ domain.MovementType, order int64, qty, gross string) domain.Movement {
-	return domain.Movement{InvestmentID: investment, Source: "manual", ExternalID: id, Type: typ, EffectiveDate: "2025-01-01", Order: order, Quantity: domain.Quantity(qty), Gross: domain.Money(gross), Currency: domain.BRL}
+	hash := sha256.Sum256([]byte(id))
+	return domain.Movement{InvestmentID: investment, Source: "manual", ExternalID: hex.EncodeToString(hash[:16]), Type: typ, EffectiveDate: "2025-01-01", Order: order, Quantity: domain.Quantity(qty), Gross: domain.Money(gross), Currency: domain.BRL}
 }
 func TestMovementCurrencyMustMatchInvestmentAssetInSQLite(t *testing.T) {
 	store := openTestStore(t)
@@ -84,6 +87,53 @@ func TestMovementRepositoryConcurrentIdempotentCreate(t *testing.T) {
 	items, err := store.Movements().ListMovements(context.Background(), investment.ID)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("items=%#v err=%v", items, err)
+	}
+}
+
+func TestRetroactiveMovementReplaysLaterSalesAndRollsBackOnFailure(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	category := newAssetCategory(t, store, "retroactive-movements")
+	investment, err := store.Investments().Create(ctx, domain.Investment{Code: "retroactive", CategoryID: category.ID, State: domain.InvestmentOpen, Method: domain.ValuationMANUAL, Asset: domain.Asset{Class: domain.AssetETF, Name: "ETF", Currency: domain.BRL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := store.Movements()
+	buy := movementForStorage("buy", investment.ID, domain.MovementPurchase, 1, "10", "100")
+	sale := movementForStorage("sale", investment.ID, domain.MovementSale, 3, "8", "80")
+	if _, err := repo.CreateMovement(ctx, buy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.CreateMovement(ctx, sale); err != nil {
+		t.Fatal(err)
+	}
+
+	// The retroactive sale is possible at its own boundary but invalidates the later sale.
+	invalid := movementForStorage("retro-sale", investment.ID, domain.MovementSale, 2, "3", "30")
+	if _, err := repo.CreateMovement(ctx, invalid); !errors.Is(err, app.ErrShortPosition) {
+		t.Fatalf("retroactive sale error = %v, want short position", err)
+	}
+	items, err := repo.ListMovements(ctx, investment.ID)
+	if err != nil || len(items) != 2 || items[0].ExternalID != buy.ExternalID || items[1].ExternalID != sale.ExternalID {
+		t.Fatalf("facts after rollback = %#v, err = %v", items, err)
+	}
+	position, err := repo.Position(ctx, investment.ID)
+	if err != nil || position.Quantity.String() != "2" || position.Cost.String() != "20" {
+		t.Fatalf("position after rollback = %#v, err = %v", position, err)
+	}
+
+	// A valid retroactive purchase changes the average cost of the later sale.
+	additional := movementForStorage("retro-buy", investment.ID, domain.MovementPurchase, 2, "10", "300")
+	if _, err := repo.CreateMovement(ctx, additional); err != nil {
+		t.Fatal(err)
+	}
+	position, err = repo.Position(ctx, investment.ID)
+	if err != nil || position.Quantity.String() != "12" || position.Cost.String() != "240" {
+		t.Fatalf("replayed position = %#v, err = %v", position, err)
+	}
+	items, err = repo.ListMovements(ctx, investment.ID)
+	if err != nil || len(items) != 3 || items[1].ExternalID != additional.ExternalID || items[2].ExternalID != sale.ExternalID {
+		t.Fatalf("replayed facts = %#v, err = %v", items, err)
 	}
 }
 

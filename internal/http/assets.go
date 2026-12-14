@@ -2,6 +2,8 @@ package localhttp
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"net/http"
@@ -75,6 +77,10 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/investimentos/"), "/")
+	if len(parts) == 3 && parts[1] == "movimentacoes" && movementService != nil {
+		serveMovementAudit(w, r, movementService, parts[0], parts[2])
+		return
+	}
 	if len(parts) == 2 && parts[0] != "" && parts[1] == "movimentacoes" {
 		if movementService == nil || r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
@@ -89,6 +95,13 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 		if err != nil {
 			return
 		}
+		token := values.Get("external_id")
+		decoded, tokenErr := hex.DecodeString(token)
+		if tokenErr != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != token {
+			http.Error(w, "invalid form", http.StatusBadRequest)
+			return
+		}
+		values.Set("source", "manual")
 		candidate, validation := movementFromForm(values, id)
 		if validation != "" {
 			renderMovementFailure(w, r, page, categories, service, movementService, id, values, validation, http.StatusUnprocessableEntity)
@@ -245,7 +258,7 @@ func readStrictForm(w http.ResponseWriter, r *http.Request, allowed map[string]b
 	return r.PostForm, nil
 }
 
-var movementFields = map[string]bool{"source": true, "external_id": true, "type": true, "date": true, "order": true, "quantity": true, "unit_price": true, "gross": true, "currency": true, "fees": true, "tax_withheld": true, "negotiation_date": true, "settlement_date": true, "notes": true, "csrf_token": true}
+var movementFields = map[string]bool{"external_id": true, "type": true, "date": true, "order": true, "quantity": true, "unit_price": true, "gross": true, "currency": true, "fees": true, "tax_withheld": true, "negotiation_date": true, "settlement_date": true, "notes": true, "csrf_token": true}
 
 func movementFromForm(v url.Values, investmentID int64) (domain.Movement, string) {
 	date, err := domain.ParseCivilDate(v.Get("date"))
@@ -360,6 +373,11 @@ func investmentPage(r *http.Request, categories app.CategoryService, service app
 	return d, nil
 }
 func populateMovementView(r *http.Request, service app.MovementService, id int64, view *web.InvestmentView) error {
+	var submission [16]byte
+	if _, err := rand.Read(submission[:]); err != nil {
+		return err
+	}
+	view.MovementForm.ExternalID = hex.EncodeToString(submission[:])
 	position, err := service.Position(r.Context(), id)
 	if err != nil {
 		return err
@@ -368,10 +386,17 @@ func populateMovementView(r *http.Request, service app.MovementService, id int64
 	if err != nil {
 		return err
 	}
+	audit, err := service.ListAudit(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	for _, entry := range audit {
+		view.AuditMovements = append(view.AuditMovements, web.MovementAuditView{ID: entry.ID, Canceled: entry.Canceled})
+	}
 	view.PositionQuantity = position.Quantity.String()
 	view.PositionCost = position.Cost.String()
 	for _, movement := range movements {
-		item := web.MovementView{Source: movement.Source, ExternalID: movement.ExternalID, Type: string(movement.Type), EffectiveDate: string(movement.EffectiveDate), Order: movement.Order, Quantity: string(movement.Quantity), Gross: string(movement.Gross), Currency: string(movement.Currency), Notes: movement.Notes}
+		item := web.MovementView{ID: movement.ID, Source: movement.Source, ExternalID: movement.ExternalID, Type: string(movement.Type), EffectiveDate: string(movement.EffectiveDate), Order: movement.Order, Quantity: string(movement.Quantity), Gross: string(movement.Gross), Currency: string(movement.Currency), Notes: movement.Notes}
 		if movement.UnitPrice != nil {
 			item.UnitPrice = string(*movement.UnitPrice)
 		}
