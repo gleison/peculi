@@ -222,8 +222,31 @@ func TestMovementHTTPRoundTripSecurityIdempotencyAndPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie, token := investmentSession(t, h)
-	values := url.Values{"source": {"manual"}, "external_id": {"http-trade-1"}, "type": {"COMPRA"}, "date": {"2025-01-02"}, "order": {"1"}, "quantity": {"2"}, "unit_price": {"100"}, "gross": {"200"}, "currency": {"BRL"}, "fees": {"2.50"}, "tax_withheld": {"1.25"}, "negotiation_date": {"2025-01-02"}, "settlement_date": {"2025-01-03"}, "notes": {"manuala"}}
+	get := request(http.MethodGet, "")
+	get.URL.Path = "/investimentos/" + strconvFormat(investment.ID)
+	get.AddCookie(cookie)
+	page := perform(t, h, get, http.StatusOK).Body.String()
+	match := regexp.MustCompile(`name="external_id" value="([0-9a-f]{32})"`).FindStringSubmatch(page)
+	if len(match) != 2 {
+		t.Fatal("missing server-generated submission ID")
+	}
+	values := url.Values{"external_id": {match[1]}, "type": {"COMPRA"}, "date": {"2025-01-02"}, "order": {"1"}, "quantity": {"2"}, "unit_price": {"100"}, "gross": {"200"}, "currency": {"BRL"}, "fees": {"2.50"}, "tax_withheld": {"1.25"}, "negotiation_date": {"2025-01-02"}, "settlement_date": {"2025-01-03"}, "notes": {"manuala"}}
 	path := "/investimentos/" + strconvFormat(investment.ID) + "/movimentacoes"
+	malicious := url.Values{}
+	for k, v := range values {
+		malicious[k] = append([]string(nil), v...)
+	}
+	malicious.Set("source", "Bearer synthetic-secret")
+	rejected := perform(t, h, investmentFormRequest(http.MethodPost, path, malicious, cookie, token, false), http.StatusBadRequest)
+	if strings.Contains(rejected.Body.String(), "synthetic-secret") {
+		t.Fatal("credential echoed")
+	}
+	malicious.Del("source")
+	malicious.Set("external_id", "https://provider.test/?key=synthetic-secret")
+	rejected = perform(t, h, investmentFormRequest(http.MethodPost, path, malicious, cookie, token, false), http.StatusBadRequest)
+	if strings.Contains(rejected.Body.String(), "synthetic-secret") {
+		t.Fatal("credential echoed")
+	}
 	created := perform(t, h, investmentFormRequest(http.MethodPost, path, values, cookie, token, true), http.StatusOK)
 	if !strings.Contains(created.Body.String(), "Quantidade: 2") || !strings.Contains(created.Body.String(), "imposto retido 1.25") {
 		t.Fatalf("movement detail omitted position or tax: %s", created.Body.String())
@@ -240,7 +263,7 @@ func TestMovementHTTPRoundTripSecurityIdempotencyAndPosition(t *testing.T) {
 	for key, submitted := range values {
 		invalid[key] = append([]string(nil), submitted...)
 	}
-	invalid.Set("external_id", "http-invalid")
+	invalid.Set("external_id", "00000000000000000000000000000002")
 	invalid.Set("quantity", "-1")
 	errorResponse := perform(t, h, investmentFormRequest(http.MethodPost, path, invalid, cookie, token, true), http.StatusUnprocessableEntity)
 	assertInvestmentMutationFragment(t, errorResponse.Body.String())

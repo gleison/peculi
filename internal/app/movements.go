@@ -13,14 +13,24 @@ var (
 
 type MovementRepository interface {
 	CreateMovement(context.Context, domain.Movement) (domain.Movement, error)
+	CreateMovementWithOrigin(context.Context, domain.Movement, domain.MovementOrigin) (domain.Movement, error)
+	MovementAudit(context.Context, int64) (domain.MovementAudit, error)
+	ListMovementAudit(context.Context, int64) ([]domain.MovementAuditEntry, error)
 	ListMovements(context.Context, int64) ([]domain.Movement, error)
 	Position(context.Context, int64) (domain.Position, error)
+	ReviseMovement(context.Context, domain.MovementRevision) error
+	MovementHistory(context.Context, int64) ([]domain.MovementRevision, error)
 }
 
 type MovementService interface {
 	Create(context.Context, domain.Movement) (domain.Movement, error)
+	CreateWithOrigin(context.Context, domain.Movement, domain.MovementOrigin) (domain.Movement, error)
+	Audit(context.Context, int64) (domain.MovementAudit, error)
+	ListAudit(context.Context, int64) ([]domain.MovementAuditEntry, error)
 	List(context.Context, int64) ([]domain.Movement, error)
 	Position(context.Context, int64) (domain.Position, error)
+	Revise(context.Context, domain.MovementRevision) error
+	History(context.Context, int64) ([]domain.MovementRevision, error)
 }
 
 type movementService struct {
@@ -32,6 +42,12 @@ func NewMovementService(repository MovementRepository, investments InvestmentRep
 	return &movementService{repository: repository, investments: investments}
 }
 func (s *movementService) Create(ctx context.Context, candidate domain.Movement) (domain.Movement, error) {
+	return s.CreateWithOrigin(ctx, candidate, domain.OriginManual)
+}
+func (s *movementService) CreateWithOrigin(ctx context.Context, candidate domain.Movement, origin domain.MovementOrigin) (domain.Movement, error) {
+	if !origin.ValidCreation() {
+		return domain.Movement{}, ErrInvalidMovement
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.Movement{}, err
 	}
@@ -42,10 +58,7 @@ func (s *movementService) Create(ctx context.Context, candidate domain.Movement)
 	if !supportsQuantityMovements(investment.Asset.Class) {
 		return domain.Movement{}, ErrInvalidMovement
 	}
-	if err := candidate.Validate(investment.Asset.Currency); err != nil {
-		return domain.Movement{}, ErrInvalidMovement
-	}
-	v, err := s.repository.CreateMovement(ctx, candidate)
+	v, err := s.repository.CreateMovementWithOrigin(ctx, candidate, origin)
 	if err != nil {
 		return domain.Movement{}, movementError(err)
 	}
@@ -92,6 +105,52 @@ func supportsQuantityMovements(class domain.AssetClass) bool {
 	default:
 		return false
 	}
+}
+
+func (s *movementService) Revise(ctx context.Context, revision domain.MovementRevision) error {
+	if !revision.ValidMetadata() || revision.ID != 0 || revision.CreatedAt != "" {
+		return ErrInvalidMovement
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.repository.ReviseMovement(ctx, revision); err != nil {
+		return movementError(err)
+	}
+	return nil
+}
+
+func (s *movementService) History(ctx context.Context, id int64) ([]domain.MovementRevision, error) {
+	if id <= 0 {
+		return nil, ErrInvalidMovement
+	}
+	history, err := s.repository.MovementHistory(ctx, id)
+	if err != nil {
+		return nil, movementError(err)
+	}
+	return history, nil
+}
+
+func (s *movementService) ListAudit(ctx context.Context, id int64) ([]domain.MovementAuditEntry, error) {
+	if id <= 0 {
+		return nil, ErrInvalidMovement
+	}
+	items, err := s.repository.ListMovementAudit(ctx, id)
+	if err != nil {
+		return nil, movementError(err)
+	}
+	return items, nil
+}
+
+func (s *movementService) Audit(ctx context.Context, id int64) (domain.MovementAudit, error) {
+	if id <= 0 {
+		return domain.MovementAudit{}, ErrInvalidMovement
+	}
+	audit, err := s.repository.MovementAudit(ctx, id)
+	if err != nil {
+		return domain.MovementAudit{}, movementError(err)
+	}
+	return audit, nil
 }
 
 func movementError(err error) error {

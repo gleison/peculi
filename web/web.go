@@ -70,8 +70,13 @@ type InvestmentView struct {
 	CategoryID                                                                          int64
 	Contract                                                                            *ContractView
 	Movements                                                                           []MovementView
+	AuditMovements                                                                      []MovementAuditView
 	MovementForm                                                                        MovementFormView
 	MovementError                                                                       string
+}
+type MovementAuditView struct {
+	ID       int64
+	Canceled bool
 }
 type MovementFormView struct {
 	Source, ExternalID, Type, EffectiveDate, Order, Quantity, UnitPrice, Gross, Currency string
@@ -79,6 +84,7 @@ type MovementFormView struct {
 }
 
 type MovementView struct {
+	ID                                                                       int64
 	Source, ExternalID, Type, EffectiveDate, NegotiationDate, SettlementDate string
 	Order                                                                    int64
 	Quantity, UnitPrice, Gross, Fees, TaxWithheld, Currency, Notes           string
