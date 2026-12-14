@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
@@ -35,11 +36,113 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 				return
 			}
 			data.Notice = notice(r.URL.Query().Get("notice"))
+			data.LookupCode = domain.NormalizeCode(r.URL.Query().Get("code"))
+			if data.LookupCode != "" {
+				matches := data.Investments[:0]
+				for _, item := range data.Investments {
+					if item.Code == data.LookupCode {
+						matches = append(matches, item)
+					}
+				}
+				data.Investments = matches
+			}
+			class := r.URL.Query().Get("class")
+			for _, allowed := range investmentClasses {
+				if class == allowed {
+					data.Form.Class = class
+					data.Form.Method = string(domain.ValuationMANUAL)
+					var token [16]byte
+					if _, err := rand.Read(token[:]); err != nil {
+						investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+						return
+					}
+					data.Form.Code = "investment-" + hex.EncodeToString(token[:])
+					data.Form.DraftVersion = 1
+					break
+				}
+			}
+			if identity := r.URL.Query().Get("draft"); identity != "" {
+				drafts, ok := service.(app.FormDrafts)
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				draft, err := drafts.LatestFormDraft(r.Context(), "investment", identity)
+				if errors.Is(err, app.ErrNotFound) || errors.Is(err, app.ErrInvalidInvestment) {
+					http.NotFound(w, r)
+					return
+				}
+				if err != nil || json.Unmarshal([]byte(draft.Payload), &data.Form) != nil || data.Form.Code != "investment-"+identity {
+					investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+					return
+				}
+				data.Form.DraftVersion = draft.Version + 1
+				data.Notice = "Rascunho recuperado. Confira os dados e o resultado antes de confirmar."
+			}
 			renderInvestmentPage(w, page, data, fragment, http.StatusOK)
 		case http.MethodPost:
 			form, err := readInvestmentForm(w, r)
 			if err != nil {
 				return
+			}
+			action := r.PostForm.Get("draft_action")
+			if (action != "" && action != "save" && action != "change_class") || (action != "" && r.PostForm.Get("draft_version") == "") {
+				http.Error(w, "invalid form", http.StatusBadRequest)
+				return
+			}
+			if r.PostForm.Get("draft_version") != "" {
+				if r.PostForm.Get("draft_action") == "change_class" {
+					valid := false
+					for _, class := range investmentClasses {
+						if class == r.PostForm.Get("draft_class") {
+							valid = true
+							form.Class = class
+							break
+						}
+					}
+					if !valid {
+						http.Error(w, "invalid form", http.StatusBadRequest)
+						return
+					}
+				}
+				version, err := strconv.ParseInt(r.PostForm.Get("draft_version"), 10, 64)
+				identity := strings.TrimPrefix(form.Code, "investment-")
+				drafts, ok := service.(app.FormDrafts)
+				if err != nil || version <= 0 || !ok || form.Code != "investment-"+identity {
+					http.Error(w, "invalid form", http.StatusBadRequest)
+					return
+				}
+				payload, err := json.Marshal(form)
+				if err != nil {
+					investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+					return
+				}
+				err = drafts.SaveFormDraft(r.Context(), app.FormDraft{Kind: "investment", Identity: identity, Version: version, Payload: string(payload)})
+				if errors.Is(err, app.ErrConflict) {
+					form.DraftVersion = version
+					form.GeneralError = "Rascunho alterado em outra janela. Recupere a última versão antes de continuar."
+					if fragment {
+						w.Header().Set("X-Peculi-Draft-Conflict", "true")
+					}
+					showInvestmentFailure(w, r, page, categories, service, fragment, form, http.StatusConflict)
+					return
+				}
+				if err != nil {
+					investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+					return
+				}
+				r = r.WithContext(app.WithDraftConfirmation(r.Context(), app.FormDraft{Kind: "investment", Identity: identity, Version: version, Payload: string(payload)}))
+				form.DraftVersion = version + 1
+				if r.PostForm.Get("draft_action") == "save" || r.PostForm.Get("draft_action") == "change_class" {
+					target := "/investimentos?draft=" + identity
+					if fragment {
+						w.Header().Set("HX-Redirect", target)
+						w.WriteHeader(http.StatusOK)
+					} else {
+						http.Redirect(w, r, target, http.StatusSeeOther)
+					}
+					return
+				}
 			}
 			candidate, validation := investmentFromForm(form)
 			if len(validation) != 0 {
@@ -62,8 +165,20 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 				renderInvestmentMutationPage(w, page, data, http.StatusOK)
 				return
 			}
-			if errors.Is(err, app.ErrConflict) {
+			if errors.Is(err, app.ErrConflict) && r.PostForm.Get("draft_version") != "" {
+				form.GeneralError = "Rascunho alterado ou já confirmado em outra janela. Consulte o resultado e recupere a última versão."
+				if fragment {
+					w.Header().Set("X-Peculi-Draft-Conflict", "true")
+				}
+				showInvestmentFailure(w, r, page, categories, service, fragment, form, http.StatusConflict)
+				return
+			}
+			if errors.Is(err, app.ErrUnknownCreationCategory) {
+				form.Errors = map[string]string{"code": "A categoria original deste investimento antigo é desconhecida; não é possível confirmar o reenvio. Consulte o investimento existente antes de prosseguir."}
+			} else if errors.Is(err, app.ErrConflict) {
 				form.Errors = map[string]string{"code": "Este código ou identidade já existe com outros dados."}
+			} else if errors.Is(err, app.ErrInvalidInvestment) && form.Indexer == string(domain.IndexerOutroManual) && form.RateUnit != string(domain.RateUnitAnnualPercent) && form.RateUnit != string(domain.RateUnitAnnualSpreadPercent) {
+				form.Errors = map[string]string{"contract": "Para um novo indexador customizado, escolha ANNUAL_PERCENT ou ANNUAL_SPREAD_PERCENT."}
 			} else if errors.Is(err, app.ErrInvalidInvestment) || errors.Is(err, app.ErrArchivedCategory) || errors.Is(err, app.ErrNotFound) {
 				form.GeneralError = "Confira os dados e escolha uma categoria ativa."
 			} else {
@@ -101,6 +216,54 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 			http.Error(w, "invalid form", http.StatusBadRequest)
 			return
 		}
+		action := values.Get("draft_action")
+		if (action != "" && action != "save") || (action != "" && values.Get("draft_version") == "") {
+			http.Error(w, "invalid form", http.StatusBadRequest)
+			return
+		}
+		if values.Get("draft_version") != "" {
+			version, parseErr := strconv.ParseInt(values.Get("draft_version"), 10, 64)
+			drafts, ok := service.(app.FormDrafts)
+			if parseErr != nil || version <= 0 || !ok {
+				http.Error(w, "invalid form", http.StatusBadRequest)
+				return
+			}
+			savedValues := url.Values{}
+			for key, item := range values {
+				if key != "csrf_token" && key != "draft_version" && key != "draft_action" {
+					savedValues[key] = item
+				}
+			}
+			payload, err := json.Marshal(movementDraft{InvestmentID: id, Values: savedValues})
+			if err != nil {
+				investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+				return
+			}
+			err = drafts.SaveFormDraft(r.Context(), app.FormDraft{Kind: "movement", Identity: token, Version: version, Payload: string(payload)})
+			if errors.Is(err, app.ErrConflict) {
+				if fragment {
+					w.Header().Set("X-Peculi-Draft-Conflict", "true")
+				}
+				renderMovementFailure(w, r, page, categories, service, movementService, id, values, "Rascunho alterado em outra janela. Recupere a última versão antes de continuar.", http.StatusConflict)
+				return
+			}
+			if err != nil {
+				investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+				return
+			}
+			r = r.WithContext(app.WithDraftConfirmation(r.Context(), app.FormDraft{Kind: "movement", Identity: token, Version: version, Payload: string(payload)}))
+			values.Set("draft_version", strconv.FormatInt(version+1, 10))
+			if values.Get("draft_action") == "save" {
+				target := "/investimentos/" + strconv.FormatInt(id, 10) + "?movement_draft=" + token
+				if fragment {
+					w.Header().Set("HX-Redirect", target)
+					w.WriteHeader(http.StatusOK)
+				} else {
+					http.Redirect(w, r, target, http.StatusSeeOther)
+				}
+				return
+			}
+		}
 		values.Set("source", "manual")
 		candidate, validation := movementFromForm(values, id)
 		if validation != "" {
@@ -108,6 +271,13 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 			return
 		}
 		if _, err = movementService.Create(r.Context(), candidate); err != nil {
+			if errors.Is(err, app.ErrConflict) && values.Get("draft_version") != "" {
+				if fragment {
+					w.Header().Set("X-Peculi-Draft-Conflict", "true")
+				}
+				renderMovementFailure(w, r, page, categories, service, movementService, id, values, "Rascunho alterado ou já confirmado em outra janela. Consulte o histórico e recupere a última versão.", http.StatusConflict)
+				return
+			}
 			if errors.Is(err, app.ErrShortPosition) || errors.Is(err, app.ErrInvalidMovement) || errors.Is(err, app.ErrConflict) {
 				renderMovementFailure(w, r, page, categories, service, movementService, id, values, "movimentação inválida ou já registrada", http.StatusUnprocessableEntity)
 				return
@@ -126,6 +296,14 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 			return
 		}
 		http.Redirect(w, r, "/investimentos/"+strconv.FormatInt(id, 10)+"?notice=saved", http.StatusSeeOther)
+		return
+	}
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "termos-cdb" {
+		serveCDBRevision(w, r, page, categories, service, movementService, parts[0])
+		return
+	}
+	if len(parts) == 2 && parts[0] != "" && parts[1] == "categoria-original" {
+		serveCreationCategory(w, r, page, categories, service, movementService, parts[0])
 		return
 	}
 	if len(parts) == 1 && parts[0] != "" {
@@ -152,12 +330,10 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 			investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
 			return
 		}
-		view := investmentView(item, data.Categories)
-		if movementService != nil && supportsQuantityMovements(item.Asset.Class) {
-			if err := populateMovementView(r, movementService, id, &view); err != nil {
-				investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
-				return
-			}
+		view, err := detailedInvestmentView(r, service, movementService, item, data.Categories)
+		if err != nil {
+			investmentFailure(w, r, page, fragment, http.StatusInternalServerError)
+			return
 		}
 		data.Current = &view
 		renderInvestmentPage(w, page, data, fragment, http.StatusOK)
@@ -179,7 +355,7 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 		}
 		categoryID, ok := positiveID(values.Get("category_id"))
 		if !ok {
-			showReassignFailure(w, r, page, categories, service, fragment, id, "Escolha uma categoria ativa.", http.StatusUnprocessableEntity)
+			showReassignFailure(w, r, page, categories, service, movementService, fragment, id, "Escolha uma categoria ativa.", http.StatusUnprocessableEntity)
 			return
 		}
 		_, err = service.ChangeCategory(r.Context(), id, categoryID)
@@ -188,11 +364,11 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 				http.NotFound(w, r)
 				return
 			}
-			showReassignFailure(w, r, page, categories, service, fragment, id, "A categoria informada não existe. Nenhum dado foi alterado.", http.StatusUnprocessableEntity)
+			showReassignFailure(w, r, page, categories, service, movementService, fragment, id, "A categoria informada não existe. Nenhum dado foi alterado.", http.StatusUnprocessableEntity)
 			return
 		}
 		if errors.Is(err, app.ErrArchivedCategory) || errors.Is(err, app.ErrInvalidInvestment) || errors.Is(err, app.ErrConflict) {
-			showReassignFailure(w, r, page, categories, service, fragment, id, "A categoria não está ativa ou a alteração conflitou. Nenhum dado foi alterado.", http.StatusUnprocessableEntity)
+			showReassignFailure(w, r, page, categories, service, movementService, fragment, id, "A categoria não está ativa ou a alteração conflitou. Nenhum dado foi alterado.", http.StatusUnprocessableEntity)
 			return
 		}
 		if err != nil {
@@ -213,7 +389,11 @@ func serveInvestments(w http.ResponseWriter, r *http.Request, page *web.Page, ca
 			investmentFailure(w, r, page, true, http.StatusInternalServerError)
 			return
 		}
-		view := investmentView(item, data.Categories)
+		view, err := detailedInvestmentView(r, service, movementService, item, data.Categories)
+		if err != nil {
+			investmentFailure(w, r, page, true, http.StatusInternalServerError)
+			return
+		}
 		data.Current = &view
 		data.Notice = "Categoria atualizada."
 		renderInvestmentMutationPage(w, page, data, http.StatusOK)
@@ -258,7 +438,12 @@ func readStrictForm(w http.ResponseWriter, r *http.Request, allowed map[string]b
 	return r.PostForm, nil
 }
 
-var movementFields = map[string]bool{"external_id": true, "type": true, "date": true, "order": true, "quantity": true, "unit_price": true, "gross": true, "currency": true, "fees": true, "tax_withheld": true, "negotiation_date": true, "settlement_date": true, "notes": true, "csrf_token": true}
+type movementDraft struct {
+	InvestmentID int64
+	Values       url.Values
+}
+
+var movementFields = map[string]bool{"draft_version": true, "draft_action": true, "external_id": true, "type": true, "date": true, "order": true, "quantity": true, "unit_price": true, "gross": true, "currency": true, "fees": true, "tax_withheld": true, "negotiation_date": true, "settlement_date": true, "notes": true, "csrf_token": true}
 
 func movementFromForm(v url.Values, investmentID int64) (domain.Movement, string) {
 	date, err := domain.ParseCivilDate(v.Get("date"))
@@ -316,7 +501,7 @@ func movementFromForm(v url.Values, investmentID int64) (domain.Movement, string
 	return m, ""
 }
 
-var investmentFields = map[string]bool{"code": true, "class": true, "name": true, "currency": true, "location_country": true, "issuer_country": true, "exchange": true, "symbol": true, "cnpj": true, "identifier_scheme": true, "identifier_value": true, "treasury_type": true, "treasury_maturity": true, "category_id": true, "method": true, "issuer": true, "contracted_on": true, "maturity": true, "indexer": true, "rate": true, "rate_unit": true, "convention": true, "custom_indexer": true, "csrf_token": true}
+var investmentFields = map[string]bool{"draft_version": true, "draft_action": true, "draft_class": true, "code": true, "class": true, "name": true, "currency": true, "location_country": true, "issuer_country": true, "exchange": true, "symbol": true, "cnpj": true, "identifier_scheme": true, "identifier_value": true, "treasury_type": true, "treasury_maturity": true, "category_id": true, "method": true, "issuer": true, "contracted_on": true, "maturity": true, "indexer": true, "rate": true, "rate_unit": true, "convention": true, "custom_indexer": true, "csrf_token": true}
 
 func readInvestmentForm(w http.ResponseWriter, r *http.Request) (web.InvestmentFormView, error) {
 	v, err := readStrictForm(w, r, investmentFields)
@@ -341,15 +526,40 @@ func investmentFromForm(f web.InvestmentFormView) (domain.Investment, map[string
 		}
 	}
 	item := domain.Investment{Code: f.Code, Asset: asset, CategoryID: categoryID, Method: domain.ValuationMethod(f.Method), State: domain.InvestmentOpen}
-	if f.Class == string(domain.AssetCDB) || f.Class == string(domain.AssetTESOURO) {
+	hasCDBConditions := f.Issuer != "" || f.ContractedOn != "" || f.Maturity != "" || f.Indexer != "" || f.Rate != "" || f.RateUnit != "" || f.Convention != "" || f.CustomIndexer != ""
+	if f.Class == string(domain.AssetTESOURO) || f.Class == string(domain.AssetCDB) && hasCDBConditions {
 		maturity := f.Maturity
 		if f.Class == string(domain.AssetTESOURO) {
 			maturity = f.TreasuryMaturity
 		}
 		item.Contract = &domain.Contract{Kind: domain.AssetClass(f.Class), Issuer: f.Issuer, ContractedOn: domain.CivilDate(f.ContractedOn), Maturity: domain.CivilDate(maturity), Indexer: domain.CDBIndexer(f.Indexer), Rate: domain.Rate(f.Rate), RateUnit: domain.RateUnit(f.RateUnit), Convention: f.Convention, CustomIndexer: f.CustomIndexer, TreasuryType: f.TreasuryType}
 	}
+	if f.Class != string(domain.AssetCDB) && (f.Issuer != "" || f.ContractedOn != "" || f.Maturity != "" || f.Indexer != "" || f.Rate != "" || f.RateUnit != "" || f.Convention != "" || f.CustomIndexer != "") {
+		e["contract"] = "Os campos de contrato CDB não são compatíveis com esta classe."
+	}
+	if f.CNPJ != "" {
+		probe := domain.Asset{Class: domain.AssetOUTROS, Name: "validação", Currency: domain.BRL, CNPJ: f.CNPJ}
+		if probe.Validate() != nil {
+			e["cnpj"] = "Informe um CNPJ válido com 14 dígitos."
+		}
+	}
+	if f.Class == string(domain.AssetCDB) {
+		for field, value := range map[string]string{"contracted_on": f.ContractedOn, "maturity": f.Maturity} {
+			if value != "" {
+				if _, err := domain.ParseCivilDate(value); err != nil {
+					e[field] = "Informe uma data válida."
+				}
+			}
+		}
+		if f.ContractedOn != "" && f.Maturity != "" && e["contracted_on"] == "" && e["maturity"] == "" && f.Maturity < f.ContractedOn {
+			e["maturity"] = "O vencimento não pode ser anterior à contratação."
+		}
+		if item.Contract != nil && item.Contract.Validate(domain.AssetCDB) != nil && (item.Method != domain.ValuationMANUAL || item.Contract.ValidatePartialCDB() != nil) {
+			e["contract"] = "Confira emissor, datas, indexador, taxa, unidade e condições do contrato CDB."
+		}
+	}
 	if item.Validate() != nil {
-		e["class"] = "Confira classe, método compatível e campos obrigatórios do instrumento/contrato."
+		e["general"] = "Confira os dados do instrumento, a moeda e o método de avaliação. Países devem usar códigos ISO de duas letras; bolsa e símbolo devem ser informados juntos."
 	}
 	return item, e
 }
@@ -364,6 +574,25 @@ func investmentPage(r *http.Request, categories app.CategoryService, service app
 		return web.InvestmentPageData{}, err
 	}
 	d := web.InvestmentPageData{CSRFToken: CSRFToken(r), Classes: investmentClasses, Indexers: cdbIndexers, RateUnits: cdbRateUnits}
+	if diagnostic, ok := service.(app.LegacyCDBRateDiagnostic); ok {
+		d.LegacyCDBRatesWithNUL, err = diagnostic.LegacyCDBRatesWithNUL(r.Context())
+		if err != nil {
+			return web.InvestmentPageData{}, err
+		}
+	}
+	if drafts, ok := service.(app.FormDrafts); ok {
+		items, err := drafts.ListFormDrafts(r.Context(), "investment")
+		if err != nil && !errors.Is(err, app.ErrDraftsUnsupported) {
+			return web.InvestmentPageData{}, err
+		}
+		for _, draft := range items {
+			var form web.InvestmentFormView
+			if json.Unmarshal([]byte(draft.Payload), &form) != nil {
+				return web.InvestmentPageData{}, app.ErrStorage
+			}
+			d.InvestmentDrafts = append(d.InvestmentDrafts, web.InvestmentDraftView{Identity: draft.Identity, Name: form.Name, Class: form.Class, RecordedAt: draft.RecordedAt})
+		}
+	}
 	for _, c := range cats {
 		d.Categories = append(d.Categories, web.CategoryView{ID: c.ID, Code: c.Code, Name: c.Name, Archived: c.Archived})
 	}
@@ -378,6 +607,7 @@ func populateMovementView(r *http.Request, service app.MovementService, id int64
 		return err
 	}
 	view.MovementForm.ExternalID = hex.EncodeToString(submission[:])
+	view.MovementForm.DraftVersion = 1
 	position, err := service.Position(r.Context(), id)
 	if err != nil {
 		return err
@@ -428,12 +658,10 @@ func renderMovementFailure(w http.ResponseWriter, r *http.Request, page *web.Pag
 		investmentFailure(w, r, page, false, http.StatusInternalServerError)
 		return
 	}
-	view := investmentView(item, data.Categories)
-	if supportsQuantityMovements(item.Asset.Class) {
-		if err := populateMovementView(r, movements, id, &view); err != nil {
-			investmentFailure(w, r, page, false, http.StatusInternalServerError)
-			return
-		}
+	view, err := detailedInvestmentView(r, investments, movements, item, data.Categories)
+	if err != nil {
+		investmentFailure(w, r, page, false, http.StatusInternalServerError)
+		return
 	}
 	view.MovementError = message
 	view.MovementForm = movementFormView(values)
@@ -447,7 +675,8 @@ func renderMovementFailure(w http.ResponseWriter, r *http.Request, page *web.Pag
 }
 
 func movementFormView(v url.Values) web.MovementFormView {
-	return web.MovementFormView{Source: v.Get("source"), ExternalID: v.Get("external_id"), Type: v.Get("type"), EffectiveDate: v.Get("date"), Order: v.Get("order"), Quantity: v.Get("quantity"), UnitPrice: v.Get("unit_price"), Gross: v.Get("gross"), Currency: v.Get("currency"), Fees: v.Get("fees"), TaxWithheld: v.Get("tax_withheld"), NegotiationDate: v.Get("negotiation_date"), SettlementDate: v.Get("settlement_date"), Notes: v.Get("notes")}
+	version, _ := strconv.ParseInt(v.Get("draft_version"), 10, 64)
+	return web.MovementFormView{DraftVersion: version, Source: v.Get("source"), ExternalID: v.Get("external_id"), Type: v.Get("type"), EffectiveDate: v.Get("date"), Order: v.Get("order"), Quantity: v.Get("quantity"), UnitPrice: v.Get("unit_price"), Gross: v.Get("gross"), Currency: v.Get("currency"), Fees: v.Get("fees"), TaxWithheld: v.Get("tax_withheld"), NegotiationDate: v.Get("negotiation_date"), SettlementDate: v.Get("settlement_date"), Notes: v.Get("notes")}
 }
 
 func supportsQuantityMovements(class domain.AssetClass) bool {
@@ -457,6 +686,80 @@ func supportsQuantityMovements(class domain.AssetClass) bool {
 	default:
 		return false
 	}
+}
+
+func detailedInvestmentView(r *http.Request, service app.InvestmentService, movements app.MovementService, item domain.Investment, categories []web.CategoryView) (web.InvestmentView, error) {
+	view := investmentView(item, categories)
+	if movements != nil && supportsQuantityMovements(item.Asset.Class) {
+		if err := populateMovementView(r, movements, item.ID, &view); err != nil {
+			return view, err
+		}
+	}
+	if drafts, ok := service.(app.FormDrafts); ok && movements != nil && supportsQuantityMovements(item.Asset.Class) {
+		entries, err := drafts.ListFormDrafts(r.Context(), "movement")
+		if err != nil && !errors.Is(err, app.ErrDraftsUnsupported) {
+			return view, err
+		}
+		for _, entry := range entries {
+			var proposal movementDraft
+			if json.Unmarshal([]byte(entry.Payload), &proposal) != nil {
+				return view, app.ErrStorage
+			}
+			if proposal.InvestmentID == item.ID {
+				view.MovementDrafts = append(view.MovementDrafts, web.MovementDraftView{Identity: entry.Identity, RecordedAt: entry.RecordedAt})
+			}
+		}
+		if identity := r.URL.Query().Get("movement_draft"); identity != "" {
+			entry, err := drafts.LatestFormDraft(r.Context(), "movement", identity)
+			if err != nil {
+				return view, err
+			}
+			var proposal movementDraft
+			if json.Unmarshal([]byte(entry.Payload), &proposal) != nil || proposal.InvestmentID != item.ID || proposal.Values.Get("external_id") != identity {
+				return view, app.ErrInvalidInvestment
+			}
+			view.MovementForm = movementFormView(proposal.Values)
+			view.MovementForm.DraftVersion = entry.Version + 1
+		}
+	}
+	if revisions, ok := service.(app.ManualCDBRevisionService); ok && item.Asset.Class == domain.AssetCDB && item.Method == domain.ValuationMANUAL && (item.Contract == nil || item.Contract.ID == 0) {
+		history, err := revisions.ManualCDBRevisionHistory(r.Context(), item.ID)
+		if err != nil {
+			return view, err
+		}
+		cdb := &web.CDBRevisionView{NextVersion: 1}
+		if view.Contract != nil {
+			cdb.Terms = *view.Contract
+			if strings.ContainsRune(cdb.Terms.Rate, 0) {
+				cdb.OriginalInvalid = true
+				cdb.Terms.Rate = ""
+				view.Contract.Rate = "[inválida: contém NUL]"
+			}
+		}
+		for _, entry := range history {
+			terms := contractView(entry.Terms)
+			cdb.Entries = append(cdb.Entries, web.CDBRevisionEntryView{Version: entry.Version, Terms: terms, Reason: entry.Reason, Origin: entry.Origin, RecordedAt: entry.RecordedAt})
+			cdb.Terms, cdb.NextVersion = terms, entry.Version+1
+		}
+		view.CDBRevision = cdb
+	}
+	if reconciliation, ok := service.(app.CreationCategoryService); ok {
+		history, err := reconciliation.CreationCategoryHistory(r.Context(), item.ID)
+		if err != nil {
+			return view, err
+		}
+		categoryView := &web.CreationCategoryView{Unknown: history.Unknown, OriginalCategoryID: history.OriginalCategoryID}
+		for _, entry := range history.Entries {
+			categoryView.Entries = append(categoryView.Entries, web.CreationCategoryEntryView{Version: entry.Version, CategoryID: entry.CategoryID, Evidence: entry.Evidence, RecordedAt: entry.RecordedAt})
+			categoryView.NextVersion = entry.Version + 1
+		}
+		view.CreationCategory = categoryView
+	}
+	return view, nil
+}
+
+func contractView(c domain.Contract) web.ContractView {
+	return web.ContractView{Issuer: c.Issuer, ContractedOn: string(c.ContractedOn), Maturity: string(c.Maturity), Indexer: string(c.Indexer), Rate: string(c.Rate), RateUnit: string(c.RateUnit), Convention: c.Convention, CustomIndexer: c.CustomIndexer}
 }
 
 func investmentView(i domain.Investment, cats []web.CategoryView) web.InvestmentView {
@@ -485,9 +788,13 @@ func showInvestmentFailure(w http.ResponseWriter, r *http.Request, p *web.Page, 
 		return
 	}
 	d.Form = f
-	renderInvestmentMutationPage(w, p, d, status)
+	if fragment {
+		renderInvestmentMutationPage(w, p, d, status)
+	} else {
+		renderInvestmentPage(w, p, d, false, status)
+	}
 }
-func showReassignFailure(w http.ResponseWriter, r *http.Request, p *web.Page, c app.CategoryService, s app.InvestmentService, fragment bool, id int64, message string, status int) {
+func showReassignFailure(w http.ResponseWriter, r *http.Request, p *web.Page, c app.CategoryService, s app.InvestmentService, movements app.MovementService, fragment bool, id int64, message string, status int) {
 	d, err := investmentPage(r, c, s)
 	if err != nil {
 		investmentFailure(w, r, p, fragment, http.StatusInternalServerError)
@@ -502,10 +809,18 @@ func showReassignFailure(w http.ResponseWriter, r *http.Request, p *web.Page, c 
 		investmentFailure(w, r, p, fragment, http.StatusInternalServerError)
 		return
 	}
-	v := investmentView(i, d.Categories)
+	v, err := detailedInvestmentView(r, s, movements, i, d.Categories)
+	if err != nil {
+		investmentFailure(w, r, p, fragment, http.StatusInternalServerError)
+		return
+	}
 	d.Current = &v
-	d.Form = web.InvestmentFormView{Errors: map[string]string{"category_id": message}}
-	renderInvestmentMutationPage(w, p, d, status)
+	d.Form = web.InvestmentFormView{CategoryID: r.PostForm.Get("category_id"), Errors: map[string]string{"category_id": message}}
+	if fragment {
+		renderInvestmentMutationPage(w, p, d, status)
+	} else {
+		renderInvestmentPage(w, p, d, false, status)
+	}
 }
 func renderInvestmentMutationPage(w http.ResponseWriter, p *web.Page, d web.InvestmentPageData, status int) {
 	var b bytes.Buffer

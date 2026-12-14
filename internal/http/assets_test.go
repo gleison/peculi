@@ -9,6 +9,24 @@ import (
 	"github.com/gleison/peculi/web"
 )
 
+func TestInvestmentFormRejectsIncompatibleContractAndPartialIdentifier(t *testing.T) {
+	for _, class := range []string{"ACAO", "FII", "ETF", "STOCK", "REIT", "TESOURO", "OUTROS"} {
+		form := web.InvestmentFormView{Code: "code", Class: class, Name: "Name", Currency: "BRL", CategoryID: "1", Method: "MANUAL", Issuer: "Banco", IdentifierScheme: "ISIN"}
+		_, errors := investmentFromForm(form)
+		if errors["contract"] == "" || errors["identifier_value"] == "" {
+			t.Fatalf("%s: missing errors: %#v", class, errors)
+		}
+	}
+}
+
+func TestInvestmentFormReportsCNPJAndContractChronology(t *testing.T) {
+	form := web.InvestmentFormView{Code: "x", Class: "CDB", Name: "CDB", Currency: "BRL", CategoryID: "1", Method: "MANUAL", CNPJ: "123", Issuer: "Banco", ContractedOn: "2030-01-01", Maturity: "2029-01-01", Indexer: "CDI_PERCENT", Rate: "100", RateUnit: "PERCENT_OF_CDI", Convention: "CDI"}
+	_, validation := investmentFromForm(form)
+	if validation["cnpj"] == "" || validation["maturity"] == "" || validation["contract"] == "" || validation["class"] != "" {
+		t.Fatalf("unexpected validation errors: %#v", validation)
+	}
+}
+
 func TestMovementFormRetainsTaxWithheldAndOptionalDates(t *testing.T) {
 	values := url.Values{
 		"source": {"manual"}, "external_id": {"trade-1"}, "type": {"COMPRA"},

@@ -127,6 +127,10 @@ func (r *movementStore) CreateMovementWithOrigin(ctx context.Context, candidate 
 		return domain.Movement{}, storageError(e)
 	}
 	defer tx.Rollback()
+	confirmed, err := checkDraftConfirmation(ctx, tx, "movement", candidate.ExternalID)
+	if err != nil {
+		return domain.Movement{}, err
+	}
 	var existingID int64
 	e = tx.QueryRowContext(ctx, "SELECT id FROM movements WHERE source=? AND investment_id=? AND external_id=?", candidate.Source, candidate.InvestmentID, candidate.ExternalID).Scan(&existingID)
 	if e == nil {
@@ -151,6 +155,12 @@ func (r *movementStore) CreateMovementWithOrigin(ctx context.Context, candidate 
 		candidate.ID = old.ID
 		if !reflect.DeepEqual(old, candidate) {
 			return domain.Movement{}, app.ErrConflict
+		}
+		if err = recordDraftConfirmation(ctx, tx, confirmed, old.ID); err != nil {
+			return domain.Movement{}, err
+		}
+		if err = tx.Commit(); err != nil {
+			return domain.Movement{}, storageError(err)
 		}
 		return old, nil
 	}
@@ -194,6 +204,9 @@ func (r *movementStore) CreateMovementWithOrigin(ctx context.Context, candidate 
 	}
 	if _, e = tx.ExecContext(ctx, `INSERT INTO movement_provenance(movement_id,origin,created_at) VALUES(?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, candidate.ID, origin); e != nil {
 		return domain.Movement{}, storageError(e)
+	}
+	if err = recordDraftConfirmation(ctx, tx, confirmed, candidate.ID); err != nil {
+		return domain.Movement{}, err
 	}
 	if e = tx.Commit(); e != nil {
 		return domain.Movement{}, storageError(e)

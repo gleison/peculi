@@ -143,6 +143,24 @@ func TestCategoriesGetHTMXUsesSharedPageRegion(t *testing.T) {
 	}
 }
 
+func TestCategoryCreateFormGeneratesStableSubmissionCode(t *testing.T) {
+	service := &categoryServiceStub{nextID: 1}
+	handler, cookie, token := categoryTestHandler(t, service)
+	page := request(http.MethodGet, "")
+	page.URL.Path = "/categorias"
+	page.AddCookie(cookie)
+	body := perform(t, handler, page, http.StatusOK).Body.String()
+	match := regexp.MustCompile(`name="code" value="(category-[0-9a-f]{32})"`).FindStringSubmatch(body)
+	if len(match) != 2 || strings.Contains(body, `hx-post="/categorias"`) {
+		t.Fatalf("missing generated hidden code or category forms still replace the list: %s", body)
+	}
+	values := url.Values{"action": {"create"}, "code": {match[1]}, "name": {"Reserva"}, "csrf_token": {token}}
+	categoryPost(t, handler, cookie, token, values.Encode(), false, http.StatusSeeOther)
+	if len(service.categories) != 1 || service.categories[0].Code != match[1] {
+		t.Fatal("generated submission code was not persisted")
+	}
+}
+
 func TestCategoriesCreateGoalRemoveAndArchiveNativeAndHTMX(t *testing.T) {
 	service := &categoryServiceStub{nextID: 1}
 	handler, cookie, token := categoryTestHandler(t, service)
@@ -160,9 +178,14 @@ func TestCategoriesCreateGoalRemoveAndArchiveNativeAndHTMX(t *testing.T) {
 		t.Fatalf("goal was not preserved exactly: %#v", service.categories[0].Goal)
 	}
 	clearGoal := url.Values{"action": {"goal"}, "id": {"1"}, "goal_total": {""}, "goal_currency": {""}, "goal_target_date": {""}, "csrf_token": {token}}
-	categoryPost(t, handler, cookie, token, clearGoal.Encode(), true, http.StatusOK)
+	categoryPost(t, handler, cookie, token, clearGoal.Encode(), true, http.StatusUnprocessableEntity)
+	if service.categories[0].Goal == nil {
+		t.Fatal("empty goal tuple removed the current goal")
+	}
+	remove := url.Values{"action": {"remove_goal"}, "id": {"1"}, "csrf_token": {token}}
+	categoryPost(t, handler, cookie, token, remove.Encode(), true, http.StatusOK)
 	if service.categories[0].Goal != nil {
-		t.Fatal("empty goal tuple did not remove the current goal")
+		t.Fatal("explicit removal did not remove the current goal")
 	}
 	rename := url.Values{"action": {"rename"}, "id": {"1"}, "name": {"Renamed"}, "csrf_token": {token}}
 	response = categoryPost(t, handler, cookie, token, rename.Encode(), false, http.StatusSeeOther)

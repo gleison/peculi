@@ -174,7 +174,7 @@ func TestSecuredSQLiteCategoryFlowsPersistAfterReopen(t *testing.T) {
 	if response.Header().Get("Content-Type") != "text/html; charset=utf-8" || !strings.Contains(response.Body.String(), "Long-term") {
 		t.Fatal("archive response omitted retained category")
 	}
-	removed := url.Values{"action": {"goal"}, "id": {fmt.Sprint(id)}, "goal_total": {""}, "goal_currency": {""}, "goal_target_date": {""}, "csrf_token": {token}}
+	removed := url.Values{"action": {"remove_goal"}, "id": {fmt.Sprint(id)}, "csrf_token": {token}}
 	perform(t, handler, securedCategoryRequest(http.MethodPost, removed.Encode(), cookie, token, true), http.StatusOK)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)

@@ -24,7 +24,7 @@ func TestRevisionMigrationRejectsCorruptExistingChain(t *testing.T) {
 	execSQL(t, s.db, "DELETE FROM schema_migrations WHERE version>=8")
 	query := `INSERT INTO movement_revisions(movement_id,action,reason,origin,movement_type,effective_date,movement_order,quantity,gross,currency) VALUES(?,'CORRECTION','ENTRY_ERROR','MANUAL','COMPRA','2025-01-01',1,'10','100','BRL')`
 	execSQL(t, s.db, query, m.ID)
-	if err := migrate(ctx, s.db, migrations); err != nil {
+	if err := migrate(ctx, s.db, firstNineMigrations(t)); err != nil {
 		t.Fatalf("valid history rejected: %v", err)
 	}
 	execSQL(t, s.db, "DROP TRIGGER movement_revisions_monotonic_id")

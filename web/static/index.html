@@ -70,13 +70,13 @@
 <section id="categorias-conteudo" class="category-page">
     {{if .Notice}}<p role="status" class="notice">{{.Notice}}</p>{{end}}
     {{if .CreateForm.GeneralError}}<p role="alert">{{.CreateForm.GeneralError}}</p>{{end}}
+    <p>As categorias organizam seus investimentos; não determinam a classificação fiscal.</p>
     <h2>Nova categoria</h2>
-    <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+    <form method="post" action="/categorias">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
         <input type="hidden" name="action" value="create">
-        <label>Código estável <input name="code" value="{{.CreateForm.Code}}" required>
-            {{with index .CreateForm.Errors "code"}}<span role="alert">{{.}}</span>{{end}}
-        </label>
+        <input type="hidden" name="code" value="{{.CreateForm.Code}}">
+        {{with index .CreateForm.Errors "code"}}<p role="alert">Não foi possível criar a categoria; recarregue a página e tente novamente.</p>{{end}}
         <label>Nome <input name="name" value="{{.CreateForm.Name}}" required>
             {{with index .CreateForm.Errors "name"}}<span role="alert">{{.}}</span>{{end}}
         </label>
@@ -92,7 +92,7 @@
         <p>Objetivo: {{.Goal.Total}} {{.Goal.Currency}}{{if .Goal.TargetDate}} · até {{.Goal.TargetDate}}{{end}}</p>
         {{end}}
         {{if $form.GeneralError}}<p role="alert">{{$form.GeneralError}}</p>{{end}}
-        <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+        <form method="post" action="/categorias">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="hidden" name="action" value="rename">
             <input type="hidden" name="id" value="{{.ID}}">
@@ -102,14 +102,18 @@
             <button type="submit">Renomear</button>
         </form>
         {{if not .Archived}}
-        <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+        <details>
+        <summary>Arquivar categoria</summary>
+        <p>Arquivar impede novas associações, mas preserva investimentos e histórico. Esta ação não pode ser desfeita nesta tela.</p>
+        <form method="post" action="/categorias">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="hidden" name="action" value="archive">
             <input type="hidden" name="id" value="{{.ID}}">
-            <button type="submit">Arquivar</button>
+            <button type="submit">Confirmar arquivamento</button>
         </form>
+        </details>
         {{end}}
-        <form method="post" action="/categorias" hx-post="/categorias" hx-target="#categorias-conteudo" hx-swap="outerHTML">
+        <form method="post" action="/categorias">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <input type="hidden" name="action" value="goal">
             <input type="hidden" name="id" value="{{.ID}}">
@@ -134,6 +138,12 @@
             </label>
             <button type="submit">Salvar objetivo</button>
         </form>
+        {{if .Goal}}<form method="post" action="/categorias">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="action" value="remove_goal">
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button type="submit">Remover objetivo</button>
+        </form>{{end}}
     </article>
     {{else}}
     <p>Nenhuma categoria cadastrada.</p>
@@ -144,23 +154,67 @@
 {{define "investments-content"}}
 <section id="investimentos-conteudo" class="category-page">
     {{if .Notice}}<p role="status" class="notice">{{.Notice}}</p>{{end}}
+    {{if .LegacyCDBRatesWithNUL}}<div role="alert"><p>Foram encontrados termos CDB antigos com byte NUL na taxa. A taxa original é inválida e não deve ser interpretada; os fatos foram preservados. Consulte o investimento para registrar uma retificação separada; o alerta permanece referente ao original.</p><ul>{{range .LegacyCDBRatesWithNUL}}<li><a href="/investimentos/{{.}}">Investimento #{{.}}</a></li>{{end}}</ul></div>{{end}}
     {{if .Form.GeneralError}}<p role="alert">{{.Form.GeneralError}}</p>{{end}}
+    {{with index .Form.Errors "general"}}<p role="alert">{{.}}</p>{{end}}
     {{if .Current}}
         {{$asset := .Current}}
         <article class="card">
             <h2>{{.Current.Name}}</h2>
             <p>Código: {{.Current.Code}} · {{.Current.Class}} · {{.Current.Currency}} · {{.Current.Method}}</p>
             <p>Localização: {{.Current.LocationCountry}} · Emissor: {{.Current.IssuerCountry}} · Bolsa: {{.Current.Exchange}} · Símbolo: {{.Current.Symbol}} · CNPJ: {{.Current.CNPJ}} · Identificadores {{.Current.Identifiers}}</p>
-            {{if .Current.Contract}}<p>Emissor: {{.Current.Contract.Issuer}} · Contratação: {{.Current.Contract.ContractedOn}} · Vencimento: {{.Current.Contract.Maturity}} · Indexador: {{.Current.Contract.Indexer}} · Taxa: {{.Current.Contract.Rate}} {{.Current.Contract.RateUnit}} · Condições: {{.Current.Contract.Convention}} · Indexador customizado: {{.Current.Contract.CustomIndexer}}</p>{{end}}
-            {{if eq .Current.Class "TESOURO"}}<p>Tesouro: {{.Current.TreasuryType}} · Vencimento civil: {{.Current.TreasuryMaturity}}</p>{{end}}
+            {{if .Current.Contract}}<p>Campos vazios representam condições desconhecidas.</p><p>Emissor: {{.Current.Contract.Issuer}} · Contratação: {{.Current.Contract.ContractedOn}} · Vencimento: {{.Current.Contract.Maturity}} · Indexador: {{.Current.Contract.Indexer}} · Taxa: {{.Current.Contract.Rate}} {{.Current.Contract.RateUnit}} · Condições: {{.Current.Contract.Convention}} · Indexador customizado: {{.Current.Contract.CustomIndexer}}</p>{{end}}
+            {{if and (eq .Current.Class "CDB") (not .Current.Contract)}}<p>Condições contratuais desconhecidas; sem estimativa contratual.</p>{{end}}
+            {{with .Current.CDBRevision}}
+            <h3>Complementação ou retificação de termos CDB</h3>
+            <p>Cada revisão é um retrato completo dos termos conhecidos, separado do cadastro original. Campos vazios são desconhecidos; zero é informado. Não há estimativa contratual.</p>
+            {{if .OriginalInvalid}}<p role="alert">A taxa original contém NUL e é inválida; não a interprete. A revisão não altera nem valida o original.</p>{{end}}
+            {{if .Entries}}<ol>{{range .Entries}}<li>Versão {{.Version}} · {{.RecordedAt}} · Motivo: {{.Reason}} · Origem: {{.Origin}}<br>Emissor: {{.Terms.Issuer}} · Contratação: {{.Terms.ContractedOn}} · Vencimento: {{.Terms.Maturity}} · Indexador: {{.Terms.Indexer}} · Taxa: {{.Terms.Rate}} · Unidade: {{.Terms.RateUnit}} · Convenção: {{.Terms.Convention}} · Indexador customizado: {{.Terms.CustomIndexer}}</li>{{end}}</ol>{{else}}<p>Nenhuma revisão registrada.</p>{{end}}
+            {{if .Error}}<p role="alert">{{.Error}} Próxima versão no histórico: {{.NextVersion}}.</p>{{end}}
+            <form method="post" action="/investimentos/{{$asset.ID}}/termos-cdb">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <label>Versão <input name="version" value="{{if .Version}}{{.Version}}{{else}}{{.NextVersion}}{{end}}" required inputmode="numeric"></label>
+                <label>Emissor <input name="issuer" value="{{.Terms.Issuer}}"></label>
+                <label>Contratação <input name="contracted_on" value="{{.Terms.ContractedOn}}" type="date"></label>
+                <label>Vencimento <input name="maturity" value="{{.Terms.Maturity}}" type="date"></label>
+                <label>Indexador <input name="indexer" value="{{.Terms.Indexer}}" list="cdb-revision-indexers"></label><datalist id="cdb-revision-indexers">{{range $.Indexers}}<option value="{{.}}">{{end}}</datalist>
+                <label>Taxa exata <input name="rate" value="{{.Terms.Rate}}" inputmode="decimal"></label>
+                <label>Unidade <input name="rate_unit" value="{{.Terms.RateUnit}}"></label>
+                <label>Convenção <textarea name="convention">{{.Terms.Convention}}</textarea></label>
+                <label>Indexador customizado <input name="custom_indexer" value="{{.Terms.CustomIndexer}}"></label>
+                <label>Motivo <textarea name="reason" required maxlength="2000">{{.Reason}}</textarea></label>
+                <label>Origem / evidência <textarea name="origin" required maxlength="2000">{{.Origin}}</textarea></label>
+                <button type="submit">Registrar revisão</button>
+            </form>
+            <p>Após resposta perdida, consulte o histórico. Para reenviar, use a mesma versão e exatamente os mesmos dados. Texto não enviado e propostas de revisão não são salvos como rascunho.</p>
+            {{end}}
+             {{if eq .Current.Class "TESOURO"}}<p>Tesouro: {{.Current.TreasuryType}} · Vencimento civil: {{.Current.TreasuryMaturity}}</p>{{end}}
             <p>Categoria atual: {{.Current.Category}}</p>
-            {{if or (eq .Current.Class "ACAO") (eq .Current.Class "FII") (eq .Current.Class "ETF") (eq .Current.Class "STOCK") (eq .Current.Class "REIT") (eq .Current.Class "TESOURO")}}<h3>Posição acompanhada</h3><p>Quantidade: {{.Current.PositionQuantity}} · Custo remanescente: {{.Current.PositionCost}} {{.Current.Currency}}</p>{{end}}
+            {{with .Current.CreationCategory}}
+            <h3>Categoria original do cadastro</h3>
+            {{if .Unknown}}
+            <p>A categoria original não foi preservada. A categoria atual não é evidência da original. Declare apenas com documentação confiável; a declaração não altera o histórico original.</p>
+            {{if .Entries}}<ol>{{range .Entries}}<li>Versão {{.Version}} · categoria #{{.CategoryID}} · {{.RecordedAt}} · Evidência: {{.Evidence}}</li>{{end}}</ol>{{else}}<p>Nenhuma declaração registrada.</p>{{end}}
+            {{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+            {{if .Submitted}}<p>Versão enviada: {{.SubmittedVersion}}. Próxima versão no histórico: {{.NextVersion}}. Confira o histórico antes de tentar novamente; a versão enviada não foi alterada.</p>{{end}}
+            <form method="post" action="/investimentos/{{$asset.ID}}/categoria-original">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <label>Versão da declaração <input name="version" value="{{if .Submitted}}{{.SubmittedVersion}}{{else}}{{.NextVersion}}{{end}}" required inputmode="numeric"></label>
+                <label>Categoria original documentada <select name="category_id" required><option value="">Escolha</option>{{if .SubmittedCategoryID}}<option value="{{.SubmittedCategoryID}}" selected>Valor enviado: {{.SubmittedCategoryID}}</option>{{end}}{{range $.Categories}}<option value="{{.ID}}">{{.Name}}{{if .Archived}} (arquivada){{end}} · #{{.ID}}</option>{{end}}</select></label>
+                <label>Evidência e origem <textarea name="evidence" required maxlength="2000">{{.SubmittedEvidence}}</textarea></label>
+                <button type="submit">{{if .Entries}}Registrar retificação{{else}}Registrar declaração{{end}}</button>
+            </form>
+            <p>Em caso de resposta perdida, consulte o histórico antes de reenviar. Retificações preservam declarações anteriores.</p>
+            {{else}}<p>Categoria original registrada: #{{.OriginalCategoryID}}.</p>{{end}}
+            {{end}}
+            {{if or (eq .Current.Class "ACAO") (eq .Current.Class "FII") (eq .Current.Class "ETF") (eq .Current.Class "STOCK") (eq .Current.Class "REIT") (eq .Current.Class "TESOURO")}}<h3>Posição acompanhada</h3>{{if .Current.Movements}}<p>Quantidade: {{.Current.PositionQuantity}} · Custo remanescente: {{.Current.PositionCost}} {{.Current.Currency}}</p>{{else}}<p>Não há movimentações efetivas registradas; a posição ainda não foi informada. Você pode deixar para depois ou <a href="#nova-movimentacao">registrar uma compra</a>.</p>{{end}}{{else}}<p>O cadastro não registra posição. Aplicações e posições iniciais para esta modalidade ainda não estão disponíveis.</p>{{end}}
             {{if .Current.AuditMovements}}<h3>Auditoria de movimentações</h3><ul>{{$investmentID := .Current.ID}}{{range .Current.AuditMovements}}<li><a href="/investimentos/{{$investmentID}}/movimentacoes/{{.ID}}">Movimentação #{{.ID}}</a> · {{if .Canceled}}cancelada{{else}}efetiva{{end}}</li>{{end}}</ul>{{end}}
             {{if .Current.Movements}}<h3>Movimentações</h3><ul>{{$investmentID := .Current.ID}}{{range .Current.Movements}}<li>{{.EffectiveDate}} #{{.Order}} · {{.Type}} · quantidade {{.Quantity}}{{if .UnitPrice}} · preço {{.UnitPrice}}{{end}} · bruto {{.Gross}} {{.Currency}}{{if .Fees}} · taxas {{.Fees}}{{end}}{{if .TaxWithheld}} · imposto retido {{.TaxWithheld}}{{end}}{{if .NegotiationDate}} · negociação {{.NegotiationDate}}{{end}}{{if .SettlementDate}} · liquidação {{.SettlementDate}}{{end}} · <a href="/investimentos/{{$investmentID}}/movimentacoes/{{.ID}}">Histórico e revisão</a></li>{{end}}</ul>{{end}}
             <form method="post" action="/investimentos/{{$asset.ID}}/categoria" hx-post="/investimentos/{{$asset.ID}}/categoria" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                 <label>Nova categoria <select name="category_id" required>
                     <option value="">Escolha</option>
+                    {{if $.Form.CategoryID}}<option value="{{$.Form.CategoryID}}" selected>Valor enviado: {{$.Form.CategoryID}} (rejeitado)</option>{{end}}
                     {{range $.Categories}}{{if not .Archived}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
                 </select></label>
                 {{with index $.Form.Errors "category_id"}}<span role="alert">{{.}}</span>{{end}}
@@ -168,45 +222,70 @@
             </form>
             {{if .Current.MovementError}}<p role="alert">{{.Current.MovementError}}</p>{{end}}
             {{if or (eq .Current.Class "ACAO") (eq .Current.Class "FII") (eq .Current.Class "ETF") (eq .Current.Class "STOCK") (eq .Current.Class "REIT") (eq .Current.Class "TESOURO")}}
-            <h3>Registrar compra ou venda</h3>
+            <h3 id="nova-movimentacao">Registrar compra ou venda</h3>
+            {{if .Current.MovementDrafts}}<p>Rascunhos não confirmam movimentações. Confira o histórico antes de reenviar; ausência não prova falha de um envio em andamento.</p><ul>{{range .Current.MovementDrafts}}<li><a href="/investimentos/{{$asset.ID}}?movement_draft={{.Identity}}#nova-movimentacao">Rascunho {{.Identity}} · {{.RecordedAt}}</a></li>{{end}}</ul>{{end}}
+            <p>Texto não enviado não é salvo automaticamente; salve o rascunho antes de sair.</p>
+            <p>O cadastro não cria posição inicial. Compras anteriores podem ser registradas com seus dados reais; uma posição inicial consolidada ainda não é suportada.</p>
             {{$movement := .Current.MovementForm}}
             <form method="post" action="/investimentos/{{$asset.ID}}/movimentacoes" hx-post="/investimentos/{{$asset.ID}}/movimentacoes" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                 <input type="hidden" name="currency" value="{{$asset.Currency}}">
                 <input type="hidden" name="external_id" value="{{$movement.ExternalID}}">
-                <label>Tipo <select name="type"><option value="COMPRA"{{if eq $movement.Type "COMPRA"}} selected{{end}}>COMPRA</option><option value="VENDA"{{if eq $movement.Type "VENDA"}} selected{{end}}>VENDA</option></select></label>
+                {{if $movement.DraftVersion}}<input type="hidden" name="draft_version" value="{{$movement.DraftVersion}}">{{end}}
+                <label>Tipo <select name="type" required><option value=""{{if eq $movement.Type ""}} selected{{end}}>{{if and (eq $movement.Type "") .Current.MovementError}}Valor vazio enviado (rejeitado){{else}}Escolha{{end}}</option>{{if and $movement.Type (ne $movement.Type "COMPRA") (ne $movement.Type "VENDA")}}<option value="{{$movement.Type}}" selected>Valor enviado: {{$movement.Type}} (rejeitado)</option>{{end}}<option value="COMPRA"{{if eq $movement.Type "COMPRA"}} selected{{end}}>COMPRA</option><option value="VENDA"{{if eq $movement.Type "VENDA"}} selected{{end}}>VENDA</option></select></label>
                 <label>Data efetiva <input type="date" name="date" value="{{$movement.EffectiveDate}}" required></label><label>Ordem no dia <input type="number" name="order" min="1" value="{{$movement.Order}}" required></label>
                 <label>Quantidade <input name="quantity" value="{{$movement.Quantity}}" inputmode="decimal" required></label><label>Preço unitário <input name="unit_price" value="{{$movement.UnitPrice}}" inputmode="decimal"></label>
                 <label>Valor bruto <input name="gross" value="{{$movement.Gross}}" inputmode="decimal" required></label><label>Taxas atribuíveis <input name="fees" value="{{$movement.Fees}}" inputmode="decimal"></label><label>Imposto retido <input name="tax_withheld" value="{{$movement.TaxWithheld}}" inputmode="decimal"></label>
                 <label>Data de negociação <input type="date" name="negotiation_date" value="{{$movement.NegotiationDate}}"></label><label>Data de liquidação <input type="date" name="settlement_date" value="{{$movement.SettlementDate}}"></label>
-                <label>Observações de negócio (não inserir credenciais) <textarea name="notes">{{$movement.Notes}}</textarea></label><button type="submit">Registrar movimentação</button>
+                <label>Observações de negócio (não inserir credenciais) <textarea name="notes">{{$movement.Notes}}</textarea></label>{{if $movement.DraftVersion}}<button type="submit" name="draft_action" value="save" formnovalidate>Salvar rascunho e continuar depois</button>{{end}}<button type="submit">Registrar movimentação</button>
             </form>
             {{end}}
         </article>
     {{else}}
     <h2>Novo investimento</h2>
+    {{if .InvestmentDrafts}}<h3>Rascunhos de cadastro</h3><p>Propostas não são confirmação de cadastro. Consulte a chave antes de reenviar; uma ausência não comprova que um envio em andamento falhou.</p><ul>{{range .InvestmentDrafts}}<li><a href="/investimentos?draft={{.Identity}}">{{.Name}} · {{.Class}} · {{.RecordedAt}}</a></li>{{end}}</ul>{{end}}
+    <p>Cadastre o investimento sem informar posição. Não é necessária chave de API. Escolha a classe explicitamente; o símbolo não determina a classe.</p>
+    <p>Categorias disponíveis: {{range .Categories}}{{if not .Archived}}{{.Name}} · {{end}}{{else}}nenhuma{{end}}</p>
+    <form method="get" action="/investimentos">
+        <label>Forma de cadastro <select name="class" required><option value="">Escolha</option>
+        <optgroup label="Bolsa B3"><option value="ACAO">Ação</option><option value="FII">FII</option></optgroup>
+        <optgroup label="Bolsa B3 ou estrangeira"><option value="ETF">ETF</option></optgroup>
+        <optgroup label="Bolsa estrangeira"><option value="STOCK">Stock</option><option value="REIT">REIT</option></optgroup>
+        <option value="TESOURO">Tesouro Direto</option><option value="CDB">Renda fixa contratada — CDB</option><option value="OUTROS">Outros</option></select></label>
+        <button type="submit">Continuar</button>
+    </form>
+    {{if .Form.Class}}
+    <p>Modalidade: {{.Form.Class}}. Texto ainda não enviado não é salvo automaticamente; use Salvar rascunho antes de navegar. A seleção acima inicia outro formulário; para trocar mantendo os dados, use a ação abaixo.</p>
+    <p>Precisa de categoria? Salve o rascunho, <a href="/categorias" target="_blank" rel="noopener">crie uma categoria em outra aba</a> e recupere o rascunho.</p>
     <form method="post" action="/investimentos" hx-post="/investimentos" hx-target="#investimentos-conteudo" hx-swap="outerHTML">
         <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <label>Código estável <input name="code" value="{{.Form.Code}}" required>{{with index .Form.Errors "code"}}<span role="alert">{{.}}</span>{{end}}</label>
-        <label>Classe <select name="class" required>{{range $v := $.Classes}}<option value="{{$v}}"{{if eq $.Form.Class $v}} selected{{end}}>{{$v}}</option>{{end}}</select>{{with index .Form.Errors "class"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <input type="hidden" name="code" value="{{.Form.Code}}">
+        {{if .Form.DraftVersion}}<input type="hidden" name="draft_version" value="{{.Form.DraftVersion}}">{{end}}
+        <p>Chave deste envio: <strong>{{.Form.Code}}</strong>. Guarde-a junto aos dados preenchidos antes de enviar; ela permite consultar o cadastro se a resposta for perdida. Não inicie outro cadastro enquanto o resultado for incerto.</p>
+        <input type="hidden" name="class" value="{{.Form.Class}}">
+        {{with index .Form.Errors "code"}}<p role="alert">{{.}}</p>{{end}}
         <label>Nome <input name="name" value="{{.Form.Name}}" required>{{with index .Form.Errors "name"}}<span role="alert">{{.}}</span>{{end}}</label>
-        <label>Moeda <select name="currency"><option value="BRL"{{if or (eq .Form.Currency "") (eq .Form.Currency "BRL")}} selected{{end}}>BRL</option><option value="USD"{{if eq .Form.Currency "USD"}} selected{{end}}>USD</option></select></label>
+        <label>Moeda <select name="currency" required><option value=""{{if eq .Form.Currency ""}} selected{{end}}>{{if and (eq .Form.Currency "") (or .Form.GeneralError .Form.Errors)}}Valor vazio enviado (rejeitado){{else}}Escolha{{end}}</option>{{if and .Form.Currency (ne .Form.Currency "BRL") (ne .Form.Currency "USD")}}<option value="{{.Form.Currency}}" selected>Valor enviado: {{.Form.Currency}} (rejeitado)</option>{{end}}<option value="BRL"{{if eq .Form.Currency "BRL"}} selected{{end}}>BRL</option><option value="USD"{{if eq .Form.Currency "USD"}} selected{{end}}>USD</option></select></label>
         <label>País de localização <input name="location_country" value="{{.Form.LocationCountry}}" maxlength="2"></label>
         <label>País do emissor/domicílio <input name="issuer_country" value="{{.Form.IssuerCountry}}" maxlength="2"></label>
-        <label>Bolsa <input name="exchange" value="{{.Form.Exchange}}"></label><label>Símbolo <input name="symbol" value="{{.Form.Symbol}}"></label>
-        <label>CNPJ <input name="cnpj" value="{{.Form.CNPJ}}"></label>
-        <label>Identificador — esquema <input name="identifier_scheme" value="{{.Form.IdentifierScheme}}"></label><label>Identificador — valor <input name="identifier_value" value="{{.Form.IdentifierValue}}"></label>
-        <label>Tipo/nome oficial do Tesouro <input name="treasury_type" value="{{.Form.TreasuryType}}"></label><label>Vencimento do Tesouro <input type="date" name="treasury_maturity" value="{{.Form.TreasuryMaturity}}"></label>
-        <label>Método <select name="method"><option value="MANUAL"{{if or (eq .Form.Method "") (eq .Form.Method "MANUAL")}} selected{{end}}>MANUAL</option><option value="COTACAO"{{if eq .Form.Method "COTACAO"}} selected{{end}}>COTACAO</option><option value="ESTIMATIVA"{{if eq .Form.Method "ESTIMATIVA"}} selected{{end}}>ESTIMATIVA</option></select>{{with index .Form.Errors "method"}}<span role="alert">{{.}}</span>{{end}}</label>
-        <label>Categoria <select name="category_id" required><option value="">Escolha</option>{{range .Categories}}{{if not .Archived}}<option value="{{.ID}}"{{if eq $.Form.CategoryID (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}{{end}}</select>{{with index .Form.Errors "category_id"}}<span role="alert">{{.}}</span>{{end}}</label>
-        <fieldset><legend>Contrato CDB</legend><label>Emissor <input name="issuer" value="{{.Form.Issuer}}"></label><label>Data de contratação <input type="date" name="contracted_on" value="{{.Form.ContractedOn}}"></label><label>Vencimento <input type="date" name="maturity" value="{{.Form.Maturity}}"></label>
-        <label>Indexador <select name="indexer"><option value="">—</option>{{range $v := $.Indexers}}<option value="{{$v}}"{{if eq $.Form.Indexer $v}} selected{{end}}>{{$v}}</option>{{end}}</select></label>
-        <label>Taxa decimal exata <input name="rate" inputmode="decimal" value="{{.Form.Rate}}"></label><label>Unidade explícita da taxa <input name="rate_unit" list="rate-units" value="{{.Form.RateUnit}}"><datalist id="rate-units">{{range $.RateUnits}}<option value="{{.}}">{{end}}</datalist></label>
-        <label>Condições/convenção contratual <textarea name="convention">{{.Form.Convention}}</textarea></label><label>Designação do indexador customizado <input name="custom_indexer" value="{{.Form.CustomIndexer}}"></label></fieldset>
+        {{if or (eq .Form.Class "ACAO") (eq .Form.Class "FII") (eq .Form.Class "ETF") (eq .Form.Class "STOCK") (eq .Form.Class "REIT") .Form.Exchange .Form.Symbol}}<p>Bolsa e símbolo são opcionais para acompanhamento manual; se informar um, informe ambos. Para ETF escolha a moeda e a bolsa correspondentes.</p><label>Bolsa <input name="exchange" value="{{.Form.Exchange}}"></label><label>Símbolo <input name="symbol" value="{{.Form.Symbol}}"></label>{{end}}
+        <label>CNPJ <input name="cnpj" value="{{.Form.CNPJ}}">{{with index .Form.Errors "cnpj"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <label>Identificador — esquema <input name="identifier_scheme" value="{{.Form.IdentifierScheme}}"></label><label>Identificador — valor <input name="identifier_value" value="{{.Form.IdentifierValue}}">{{with index .Form.Errors "identifier_value"}}<span role="alert">{{.}}</span>{{end}}</label>
+        {{if or (eq .Form.Class "TESOURO") .Form.TreasuryType .Form.TreasuryMaturity}}<p>Informe o nome oficial e o vencimento para identificar o título.</p><label>Tipo/nome oficial do Tesouro <input name="treasury_type" value="{{.Form.TreasuryType}}" required></label><label>Vencimento do Tesouro <input type="date" name="treasury_maturity" value="{{.Form.TreasuryMaturity}}" required></label>{{end}}
+        <label>Método de acompanhamento <select name="method" required><option value=""{{if eq .Form.Method ""}} selected{{end}}>{{if and (eq .Form.Method "") (or .Form.GeneralError .Form.Errors)}}Valor vazio enviado (rejeitado){{else}}Escolha{{end}}</option>{{if and .Form.Method (ne .Form.Method "MANUAL")}}<option value="{{.Form.Method}}" selected>Valor enviado: {{.Form.Method}} (rejeitado ou indisponível neste formulário)</option>{{end}}<option value="MANUAL"{{if eq .Form.Method "MANUAL"}} selected{{end}}>Manual</option></select></label><p>O cadastro não obtém cotações automaticamente.</p>
+        <label>Categoria <select name="category_id" required><option value="">Escolha</option>{{$found := false}}{{range .Categories}}{{if not .Archived}}{{if eq $.Form.CategoryID (printf "%d" .ID)}}{{$found = true}}{{end}}<option value="{{.ID}}"{{if eq $.Form.CategoryID (printf "%d" .ID)}} selected{{end}}>{{.Name}}</option>{{end}}{{end}}{{if and .Form.CategoryID (not $found)}}<option value="{{.Form.CategoryID}}" selected>Valor enviado: {{.Form.CategoryID}} (rejeitado)</option>{{end}}</select>{{with index .Form.Errors "category_id"}}<span role="alert">{{.}}</span>{{end}}</label>
+        {{if or (eq .Form.Class "CDB") .Form.Issuer .Form.ContractedOn .Form.Maturity .Form.Indexer .Form.Rate .Form.RateUnit .Form.Convention .Form.CustomIndexer}}<p>Para acompanhamento manual, informe somente as condições conhecidas; deixe as demais vazias. Zero é um valor informado, não ausência. A estimativa e o registro de aplicações ainda não estão disponíveis nesta tela.</p><fieldset><legend>Contrato CDB</legend>{{with index .Form.Errors "contract"}}<p role="alert">{{.}}</p>{{end}}<label>Emissor <input name="issuer" value="{{.Form.Issuer}}"></label><label>Data de contratação <input type="date" name="contracted_on" value="{{.Form.ContractedOn}}">{{with index .Form.Errors "contracted_on"}}<span role="alert">{{.}}</span>{{end}}</label><label>Vencimento <input type="date" name="maturity" value="{{.Form.Maturity}}">{{with index .Form.Errors "maturity"}}<span role="alert">{{.}}</span>{{end}}</label>
+        <label>Indexador <select name="indexer"><option value="">—</option>{{$foundIndexer := false}}{{range $v := $.Indexers}}{{if eq $.Form.Indexer $v}}{{$foundIndexer = true}}{{end}}<option value="{{$v}}"{{if eq $.Form.Indexer $v}} selected{{end}}>{{$v}}</option>{{end}}{{if and .Form.Indexer (not $foundIndexer)}}<option value="{{.Form.Indexer}}" selected>Valor enviado: {{.Form.Indexer}} (rejeitado)</option>{{end}}</select></label>
+        <p>Para OUTRO_MANUAL use ANNUAL_PERCENT (taxa percentual anual, em pontos percentuais) ou ANNUAL_SPREAD_PERCENT (acréscimo anual em pontos percentuais sobre o indexador nomeado). A convenção deve descrever o índice e a forma de apuração; não há cálculo automático.</p><label>Taxa decimal exata <input name="rate" inputmode="decimal" value="{{.Form.Rate}}"></label><label>Unidade explícita da taxa <input name="rate_unit" list="rate-units" value="{{.Form.RateUnit}}"><datalist id="rate-units">{{range $.RateUnits}}<option value="{{.}}">{{end}}</datalist></label>
+        <label>Condições/convenção contratual <textarea name="convention">{{.Form.Convention}}</textarea></label><label>Designação do indexador customizado <input name="custom_indexer" value="{{.Form.CustomIndexer}}"></label></fieldset>{{end}}
+        {{if .Form.DraftVersion}}<button type="submit" name="draft_action" value="save" formnovalidate>Salvar rascunho e continuar depois</button><label>Trocar modalidade preservando os dados <select name="draft_class">{{range .Classes}}<option value="{{.}}"{{if eq . $.Form.Class}} selected{{end}}>{{.}}</option>{{end}}</select></label><button type="submit" name="draft_action" value="change_class" formnovalidate>Salvar e trocar modalidade</button>{{end}}
         <button type="submit">Salvar investimento</button>
     </form>
     {{end}}
+    {{end}}
     <h2>Investimentos cadastrados</h2>
-    {{range .Investments}}<article class="card"><h3><a href="/investimentos/{{.ID}}" hx-get="/investimentos/{{.ID}}" hx-target="#page-content" hx-swap="outerHTML" hx-push-url="true">{{.Name}}</a></h3><p>{{.Code}} · {{.Class}} · {{.Currency}} · {{.Category}} · Localização {{.LocationCountry}} · Emissor {{.IssuerCountry}} · {{.Exchange}} {{.Symbol}} · CNPJ {{.CNPJ}} · Identificadores {{.Identifiers}}</p></article>{{else}}<p>Nenhum investimento cadastrado.</p>{{end}}
+    <form method="get" action="/investimentos"><label>Consultar chave exata do envio <input name="code" value="{{.LookupCode}}" required></label> <button type="submit">Consultar</button></form>
+    {{if .LookupCode}}<p>Resultado para a chave {{.LookupCode}}. A ausência de resultado não confirma que um envio ainda em andamento falhou. <a href="/investimentos">Mostrar todos</a></p>{{end}}
+    {{range .Investments}}<article class="card"><h3><a href="/investimentos/{{.ID}}" hx-get="/investimentos/{{.ID}}" hx-target="#page-content" hx-swap="outerHTML" hx-push-url="true">{{.Name}}</a></h3><p>{{.Code}} · {{.Class}} · {{.Currency}} · {{.Category}} · Localização {{.LocationCountry}} · Emissor {{.IssuerCountry}} · {{.Exchange}} {{.Symbol}} · CNPJ {{.CNPJ}} · Identificadores {{.Identifiers}}</p></article>{{else}}<p>{{if .LookupCode}}Nenhum investimento encontrado com esta chave.{{else}}Nenhum investimento cadastrado.{{end}}</p>{{end}}
 </section>
 {{end}}

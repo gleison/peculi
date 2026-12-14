@@ -219,6 +219,9 @@ func (c Contract) Validate(class AssetClass) error {
 	if _, err := ParseCivilDate(string(c.Maturity)); err != nil {
 		return ErrInvalidContract
 	}
+	if c.Maturity < c.ContractedOn {
+		return ErrInvalidContract
+	}
 	rate, err := ParseRate(string(c.Rate))
 	if err != nil {
 		return ErrInvalidContract
@@ -250,6 +253,52 @@ func (c Contract) Validate(class AssetClass) error {
 	return nil
 }
 
+// ValidatePartialCDB validates only supplied manual terms; empty strings mean unknown.
+func (c Contract) ValidatePartialCDB() error {
+	if c.Kind != AssetCDB || c.TreasuryType != "" {
+		return ErrInvalidContract
+	}
+	for _, text := range []string{c.Issuer, c.Convention, c.CustomIndexer} {
+		if text != "" && !validText(text) {
+			return ErrInvalidContract
+		}
+	}
+	for _, date := range []CivilDate{c.ContractedOn, c.Maturity} {
+		if date != "" {
+			if _, err := ParseCivilDate(string(date)); err != nil {
+				return ErrInvalidContract
+			}
+		}
+	}
+	if c.Maturity != "" && c.ContractedOn != "" && c.Maturity < c.ContractedOn {
+		return ErrInvalidContract
+	}
+	if c.Rate != "" {
+		if _, err := ParseRate(string(c.Rate)); err != nil {
+			return ErrInvalidContract
+		}
+	}
+	switch c.Indexer {
+	case "", IndexerCDIPercent, IndexerPrefixadoAnual, IndexerIPCAPlus, IndexerOutroManual:
+	default:
+		return ErrInvalidContract
+	}
+	switch c.RateUnit {
+	case "", RateUnitPercentCDI, RateUnitAnnualPercent, RateUnitAnnualSpreadPercent:
+	default:
+		return ErrInvalidContract
+	}
+	if c.Indexer != "" && c.RateUnit != "" {
+		if c.Indexer == IndexerCDIPercent && c.RateUnit != RateUnitPercentCDI || c.Indexer == IndexerPrefixadoAnual && c.RateUnit != RateUnitAnnualPercent || c.Indexer == IndexerIPCAPlus && c.RateUnit != RateUnitAnnualSpreadPercent || c.Indexer == IndexerOutroManual && c.RateUnit == RateUnitPercentCDI {
+			return ErrInvalidContract
+		}
+	}
+	if c.CustomIndexer != "" && c.Indexer != "" && c.Indexer != IndexerOutroManual {
+		return ErrInvalidContract
+	}
+	return nil
+}
+
 func (i Investment) Validate() error {
 	if NormalizeCode(i.Code) == "" || i.CategoryID <= 0 || i.Asset.Validate() != nil {
 		return ErrInvalidAsset
@@ -270,7 +319,7 @@ func (i Investment) Validate() error {
 	case AssetTESOURO:
 		validMethod = (i.Method == ValuationMANUAL || i.Method == ValuationCOTACAO) && i.Asset.TreasuryType != "" && i.Asset.TreasuryMaturity != ""
 	case AssetCDB:
-		validMethod = i.Contract != nil && i.Contract.Validate(AssetCDB) == nil && (i.Method == ValuationMANUAL || i.Method == ValuationESTIMATIVA && i.Contract.Indexer == IndexerCDIPercent)
+		validMethod = i.Method == ValuationMANUAL && (i.Contract == nil || i.Contract.Validate(AssetCDB) == nil || i.Contract.ValidatePartialCDB() == nil) || i.Method == ValuationESTIMATIVA && i.Contract != nil && i.Contract.Validate(AssetCDB) == nil && i.Contract.Indexer == IndexerCDIPercent
 	case AssetOUTROS:
 		validMethod = i.Method == ValuationMANUAL
 	}

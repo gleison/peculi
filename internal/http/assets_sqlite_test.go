@@ -60,6 +60,95 @@ func basicInvestmentForm(code, class string, category int64) url.Values {
 	return v
 }
 
+func TestEmptySelectorsRemainRejectedOnFullAndHTMXResponses(t *testing.T) {
+	store, cfg, _ := openCategoryTestStore(t)
+	defer store.Close()
+	categories := app.NewCategoryService(store.Categories())
+	category, err := categories.Create(t.Context(), "selectors", "Selectors")
+	if err != nil {
+		t.Fatal(err)
+	}
+	investments := app.NewInvestmentService(store.Investments())
+	item, err := investments.Create(t.Context(), domain.Investment{Code: "selectors", CategoryID: category.ID, Method: domain.ValuationMANUAL, Asset: domain.Asset{Class: domain.AssetETF, Name: "ETF", Currency: domain.BRL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	movements := app.NewMovementService(store.Movements(), store.Investments())
+	h, err := NewHandler(cfg, nil, categories, investments, movements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, token := investmentSession(t, h)
+	for _, fragment := range []bool{false, true} {
+		investment := basicInvestmentForm("empty-currency", "ETF", category.ID)
+		investment.Set("currency", "")
+		response := perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", investment, cookie, token, fragment), http.StatusUnprocessableEntity)
+		if !strings.Contains(response.Body.String(), `<select name="currency" required><option value="" selected>Valor vazio enviado (rejeitado)</option>`) {
+			t.Errorf("fragment=%v: empty currency not preserved", fragment)
+		}
+		for _, tc := range []struct{ value, expected string }{
+			{"", `<option value="" selected>Valor vazio enviado (rejeitado)</option>`},
+			{"BAD<&", `<option value="BAD&lt;&amp;" selected>Valor enviado: BAD&lt;&amp; (rejeitado ou indisponível neste formulário)</option>`},
+		} {
+			form := basicInvestmentForm("bad-method", "ETF", category.ID)
+			form.Set("method", tc.value)
+			result := perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", form, cookie, token, fragment), http.StatusUnprocessableEntity)
+			if !strings.Contains(result.Body.String(), tc.expected) {
+				t.Errorf("fragment=%v method=%q: missing %s", fragment, tc.value, tc.expected)
+			}
+		}
+		trade := url.Values{"external_id": {"00000000000000000000000000000001"}, "type": {""}, "date": {"2025-01-02"}, "order": {"1"}, "quantity": {"2"}, "gross": {"200"}, "currency": {"BRL"}}
+		path := "/investimentos/" + strconvFormat(item.ID) + "/movimentacoes"
+		response = perform(t, h, investmentFormRequest(http.MethodPost, path, trade, cookie, token, fragment), http.StatusUnprocessableEntity)
+		if !strings.Contains(response.Body.String(), `<select name="type" required><option value="" selected>Valor vazio enviado (rejeitado)</option>`) {
+			t.Errorf("fragment=%v: empty movement type not preserved", fragment)
+		}
+	}
+}
+
+func TestInvestmentModalityFormsAndGeneratedCode(t *testing.T) {
+	h, categories := composedInvestmentHandler(t)
+	category, err := (*categories).Create(t.Context(), "test", "Categoria")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, token := investmentSession(t, h)
+	codePattern := regexp.MustCompile(`name="code" value="(investment-[0-9a-f]{32})"`)
+	for _, class := range []string{"ACAO", "FII", "ETF", "STOCK", "REIT", "TESOURO", "CDB", "OUTROS"} {
+		t.Run(class, func(t *testing.T) {
+			r := request(http.MethodGet, "")
+			r.URL.Path = "/investimentos"
+			r.URL.RawQuery = "class=" + class
+			body := perform(t, h, r, http.StatusOK).Body.String()
+			match := codePattern.FindStringSubmatch(body)
+			if len(match) != 2 || !strings.Contains(body, `name="class" value="`+class+`"`) {
+				t.Fatal("missing generated code or class")
+			}
+			if strings.Contains(body, `name="treasury_type"`) != (class == "TESOURO") || strings.Contains(body, `name="issuer"`) != (class == "CDB") {
+				t.Fatal("fields do not match modality")
+			}
+			values := basicInvestmentForm(match[1], class, category.ID)
+			values.Del("identifier_scheme")
+			values.Del("identifier_value")
+			if class == "TESOURO" {
+				values.Set("treasury_type", "Tesouro IPCA+")
+				values.Set("treasury_maturity", "2035-05-15")
+			}
+			if class == "CDB" {
+				values.Set("issuer", "Banco")
+				values.Set("contracted_on", "2026-01-01")
+				values.Set("maturity", "2030-01-01")
+				values.Set("indexer", "CDI_PERCENT")
+				values.Set("rate", "100")
+				values.Set("rate_unit", "PERCENT_OF_CDI")
+				values.Set("convention", "CDI")
+			}
+			perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", values, cookie, token, false), http.StatusSeeOther)
+			perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", values, cookie, token, false), http.StatusSeeOther)
+		})
+	}
+}
+
 func TestInvestmentSQLiteFullPageHTMXCreateDetailAndCategoryHistory(t *testing.T) {
 	store, cfg, _ := openCategoryTestStore(t)
 	closed := false
@@ -287,6 +376,80 @@ func TestMovementHTTPRoundTripSecurityIdempotencyAndPosition(t *testing.T) {
 	perform(t, h, wrongMethod, http.StatusMethodNotAllowed)
 }
 
+func TestReassignmentRetainsMovementContextAndSubmission(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		htmx, valid bool
+	}{
+		{"htmx-success", true, true}, {"htmx-error", true, false},
+		{"native-success", false, true}, {"native-error", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, cfg, _ := openCategoryTestStore(t)
+			defer store.Close()
+			categories := app.NewCategoryService(store.Categories())
+			first, err := categories.Create(t.Context(), "first", "First")
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := categories.Create(t.Context(), "second", "Second")
+			if err != nil {
+				t.Fatal(err)
+			}
+			investments := app.NewInvestmentService(store.Investments())
+			item, err := investments.Create(t.Context(), domain.Investment{Code: "test", CategoryID: first.ID, State: domain.InvestmentOpen, Method: domain.ValuationMANUAL, Asset: domain.Asset{Class: domain.AssetETF, Name: "Fund", Currency: domain.BRL}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			movements := app.NewMovementService(store.Movements(), store.Investments())
+			h, err := NewHandler(cfg, nil, categories, investments, movements)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cookie, token := investmentSession(t, h)
+			path := "/investimentos/" + strconvFormat(item.ID)
+			movementPath := path + "/movimentacoes"
+			trade := url.Values{"external_id": {"00000000000000000000000000000001"}, "type": {"COMPRA"}, "date": {"2025-01-02"}, "order": {"1"}, "quantity": {"2"}, "gross": {"200"}, "currency": {"BRL"}}
+			perform(t, h, investmentFormRequest(http.MethodPost, movementPath, trade, cookie, token, true), http.StatusOK)
+			categoryID := strconvFormat(second.ID)
+			status := http.StatusOK
+			if !tc.valid {
+				categoryID = "9999"
+				status = http.StatusUnprocessableEntity
+			} else if !tc.htmx {
+				status = http.StatusSeeOther
+			}
+			response := perform(t, h, investmentFormRequest(http.MethodPost, path+"/categoria", url.Values{"category_id": {categoryID}}, cookie, token, tc.htmx), status)
+			if tc.valid && !tc.htmx {
+				get := request(http.MethodGet, "")
+				get.URL.Path = path
+				get.AddCookie(cookie)
+				response = perform(t, h, get, http.StatusOK)
+			}
+			body := response.Body.String()
+			for _, expected := range []string{"Quantidade: 2", "Custo remanescente: 200", "2025-01-02", "Histórico e revisão"} {
+				if !strings.Contains(body, expected) {
+					t.Fatalf("missing %q in response: %s", expected, body)
+				}
+			}
+			if !tc.valid && !strings.Contains(body, "categoria informada não existe") {
+				t.Fatal("missing validation error")
+			}
+			match := regexp.MustCompile(`name="external_id" value="([0-9a-f]{32})"`).FindStringSubmatch(body)
+			if len(match) != 2 {
+				t.Fatal("missing movement submission token")
+			}
+			trade.Set("external_id", match[1])
+			trade.Set("order", "2")
+			perform(t, h, investmentFormRequest(http.MethodPost, movementPath, trade, cookie, token, true), http.StatusOK)
+			items, err := movements.List(t.Context(), item.ID)
+			if err != nil || len(items) != 2 {
+				t.Fatalf("subsequent movement: %d, %v", len(items), err)
+			}
+		})
+	}
+}
+
 func assertInvestmentMutationFragment(t *testing.T, body string) {
 	t.Helper()
 	body = strings.TrimSpace(body)
@@ -353,7 +516,7 @@ func TestInvestmentSQLiteCDBTermsRoundTripConflictRetentionAndNativeRedirect(t *
 	invalid.Set("name", "Retained <invalid>")
 	failed := perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", invalid, cookie, token, true), http.StatusUnprocessableEntity)
 	assertInvestmentMutationFragment(t, failed.Body.String())
-	if !strings.Contains(failed.Body.String(), "Retained &lt;invalid&gt;") || !strings.Contains(failed.Body.String(), "Confira classe") {
+	if !strings.Contains(failed.Body.String(), "Retained &lt;invalid&gt;") || !strings.Contains(failed.Body.String(), "Confira os dados do instrumento") {
 		t.Fatal("422 did not retain escaped submitted fields and validation feedback")
 	}
 
@@ -385,7 +548,7 @@ func TestInvestmentSQLiteCDBTermsRoundTripConflictRetentionAndNativeRedirect(t *
 	custom.Set("code", "cdb-custom")
 	custom.Set("indexer", "OUTRO_MANUAL")
 	custom.Set("rate", "1.2345")
-	custom.Set("rate_unit", "UNIDADE_CONTRATUAL")
+	custom.Set("rate_unit", "ANNUAL_SPREAD_PERCENT")
 	custom.Set("custom_indexer", "Índice proprietário")
 	custom.Set("convention", "Condição customizada exata")
 	custom.Set("method", "MANUAL")
@@ -396,9 +559,31 @@ func TestInvestmentSQLiteCDBTermsRoundTripConflictRetentionAndNativeRedirect(t *
 	customDetail := request(http.MethodGet, "")
 	customDetail.URL.Path = "/investimentos/3"
 	customBody := perform(t, h, customDetail, http.StatusOK).Body.String()
-	for _, field := range []string{"UNIDADE_CONTRATUAL", "Índice proprietário", "Condição customizada exata", "1.2345"} {
+	for _, field := range []string{"ANNUAL_SPREAD_PERCENT", "Índice proprietário", "Condição customizada exata", "1.2345"} {
 		if !strings.Contains(customBody, field) {
 			t.Errorf("custom CDB field not preserved: %q", field)
+		}
+	}
+}
+
+func TestInvestmentValidationRendersIdentifierAndPreservesValuesWithoutJSAndHTMX(t *testing.T) {
+	h, categories := composedInvestmentHandler(t)
+	category, err := (*categories).Create(t.Context(), "validation", "Validation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie, token := investmentSession(t, h)
+	for _, htmx := range []bool{false, true} {
+		values := basicInvestmentForm("partial-identifier", "ETF", category.ID)
+		values.Set("identifier_value", "")
+		values.Set("name", "Preservado <ETF>")
+		response := perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", values, cookie, token, htmx), http.StatusUnprocessableEntity)
+		body := response.Body.String()
+		if !strings.Contains(body, "Informe esquema e valor do identificador") || !strings.Contains(body, "Preservado &lt;ETF&gt;") {
+			t.Fatalf("validation or submitted value missing: %s", body)
+		}
+		if strings.Contains(body, "<!doctype html>") == htmx {
+			t.Fatalf("wrong response shape for HTMX=%v", htmx)
 		}
 	}
 }
@@ -449,7 +634,7 @@ func TestInvestmentFormClassMethodCompatibilityAndSecurity(t *testing.T) {
 	bad.Set("exchange", "")
 	bad.Set("symbol", "")
 	rejected := perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", bad, cookie, token, true), http.StatusUnprocessableEntity)
-	if !strings.Contains(rejected.Body.String(), "Confira classe") {
+	if !strings.Contains(rejected.Body.String(), "Confira os dados do instrumento") {
 		t.Fatal("incompatible quote method was accepted")
 	}
 	noToken := investmentFormRequest(http.MethodPost, "/investimentos", form, cookie, "wrong", false)
@@ -470,4 +655,20 @@ func TestInvestmentFormClassMethodCompatibilityAndSecurity(t *testing.T) {
 	wrongMethod := request(http.MethodGet, "")
 	wrongMethod.URL.Path = "/investimentos/1/categoria"
 	perform(t, h, wrongMethod, http.StatusMethodNotAllowed)
+}
+
+func TestRejectedInvestmentSelectorsRemainVisible(t *testing.T) {
+	h, _ := composedInvestmentHandler(t)
+	cookie, token := investmentSession(t, h)
+	for _, fragment := range []bool{false, true} {
+		values := basicInvestmentForm("selector-retry", "CDB", 999999)
+		values.Set("currency", "XYZ")
+		values.Set("indexer", "UNKNOWN")
+		response := perform(t, h, investmentFormRequest(http.MethodPost, "/investimentos", values, cookie, token, fragment), http.StatusUnprocessableEntity)
+		for _, expected := range []string{`value="XYZ" selected>Valor enviado: XYZ (rejeitado)`, `value="999999" selected>Valor enviado: 999999 (rejeitado)`, `value="UNKNOWN" selected>Valor enviado: UNKNOWN (rejeitado)`} {
+			if !strings.Contains(response.Body.String(), expected) {
+				t.Errorf("fragment=%v missing %s", fragment, expected)
+			}
+		}
+	}
 }
