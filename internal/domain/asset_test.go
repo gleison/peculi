@@ -2,6 +2,17 @@ package domain
 
 import "testing"
 
+func TestCDBContractChronology(t *testing.T) {
+	c := Contract{Kind: AssetCDB, Issuer: "Banco", ContractedOn: "2030-01-02", Maturity: "2030-01-01", Indexer: IndexerCDIPercent, Rate: "100", RateUnit: RateUnitPercentCDI, Convention: "CDI"}
+	if c.Validate(AssetCDB) == nil {
+		t.Fatal("accepted maturity before contracting")
+	}
+	c.Maturity = c.ContractedOn
+	if err := c.Validate(AssetCDB); err != nil {
+		t.Fatalf("same-day maturity rejected: %v", err)
+	}
+}
+
 func TestInvestmentValuationMatrix(t *testing.T) {
 	for _, class := range []AssetClass{AssetACAO, AssetFII, AssetETF, AssetSTOCK, AssetREIT} {
 		asset := Asset{Class: class, Name: "Asset", Currency: USD, Exchange: "NYSE", Symbol: "ABC"}

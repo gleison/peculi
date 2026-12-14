@@ -2,6 +2,8 @@ package localhttp
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"mime"
 	"net/http"
@@ -21,6 +23,11 @@ func serveCategories(w http.ResponseWriter, r *http.Request, page *web.Page, ser
 			return
 		}
 		data := categoryPage(categories, CSRFToken(r))
+		data.CreateForm.Code, err = newCategoryCode()
+		if err != nil {
+			categoryFailure(w, r, page, false, http.StatusInternalServerError)
+			return
+		}
 		data.Notice = notice(r.URL.Query().Get("notice"))
 		fragment := r.Header.Get("HX-Request") == "true" && r.Header.Get("HX-History-Restore-Request") != "true"
 		if fragment {
@@ -88,9 +95,11 @@ func serveCategories(w http.ResponseWriter, r *http.Request, page *web.Page, ser
 		_, err = service.Rename(r.Context(), id, form.Name)
 	case "archive":
 		_, err = service.Archive(r.Context(), id)
+	case "remove_goal":
+		_, err = service.SetGoal(r.Context(), id, nil)
 	case "goal":
 		var goal *domain.Goal
-		if form.GoalTotal != "" || form.GoalCurrency != "" || form.GoalTargetDate != "" {
+		{
 			parsed, parseErr := domain.ParseMoney(form.GoalTotal)
 			if parseErr != nil {
 				form.Errors = map[string]string{"goal_total": "Informe um valor positivo válido."}
@@ -139,6 +148,11 @@ func serveCategories(w http.ResponseWriter, r *http.Request, page *web.Page, ser
 			return
 		}
 		data := categoryPage(categories, CSRFToken(r))
+		data.CreateForm.Code, listErr = newCategoryCode()
+		if listErr != nil {
+			categoryFailure(w, r, page, true, http.StatusInternalServerError)
+			return
+		}
 		data.Notice = "Alterações salvas."
 		renderCategories(w, page, data, true, http.StatusOK)
 		return
@@ -169,8 +183,21 @@ func serveCategories(w http.ResponseWriter, r *http.Request, page *web.Page, ser
 		data.CreateForm = form
 	} else {
 		data.Forms[id] = form
+		data.CreateForm.Code, listErr = newCategoryCode()
+		if listErr != nil {
+			categoryFailure(w, r, page, fragment, http.StatusInternalServerError)
+			return
+		}
 	}
 	renderCategories(w, page, data, fragment, http.StatusUnprocessableEntity)
+}
+
+func newCategoryCode() (string, error) {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		return "", err
+	}
+	return "category-" + hex.EncodeToString(value[:]), nil
 }
 
 func categoryField(key string) bool {
@@ -190,7 +217,7 @@ func categoryFieldsMatch(action string, values url.Values) bool {
 	case "rename":
 		allowed["id"] = struct{}{}
 		allowed["name"] = struct{}{}
-	case "archive":
+	case "archive", "remove_goal":
 		allowed["id"] = struct{}{}
 	case "goal":
 		allowed["id"] = struct{}{}

@@ -155,7 +155,7 @@ func TestValidMultipleRevisionMigration(t *testing.T) {
 	}
 	execSQL(t, s.db, "DROP TRIGGER movement_revisions_monotonic_id")
 	execSQL(t, s.db, "DELETE FROM schema_migrations WHERE version>=8")
-	if err = migrate(ctx, s.db, migrations); err != nil {
+	if err = migrate(ctx, s.db, firstNineMigrations(t)); err != nil {
 		t.Fatal(err)
 	}
 	after, err := s.Movements().MovementAudit(ctx, m.ID)

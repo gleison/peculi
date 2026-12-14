@@ -44,13 +44,19 @@ func TestInvestmentRepositoryIdentityRetryAndCategoryChange(t *testing.T) {
 	if err != nil || retried.ID != first.ID || retried.Asset.ID != first.Asset.ID {
 		t.Fatalf("retry = %#v, %v", retried, err)
 	}
-	withIdentifier := testInvestment("position", category.ID)
-	withIdentifier.Asset.Identifiers = append(withIdentifier.Asset.Identifiers, domain.ExternalIdentifier{Scheme: "ISIN", Value: "US0000000001"})
-	if _, err = repo.Create(ctx, withIdentifier); err != nil {
-		t.Fatalf("append identifier retry: %v", err)
+	for name, identifiers := range map[string][]domain.ExternalIdentifier{
+		"added": {{Scheme: "CUSIP", Value: "00Ab"}, {Scheme: "ISIN", Value: "US0000000001"}},
+		"changed": {{Scheme: "CUSIP", Value: "different"}},
+		"removed": nil,
+	} {
+		retry := testInvestment("position", category.ID)
+		retry.Asset.Identifiers = identifiers
+		if _, err = repo.Create(ctx, retry); !errors.Is(err, app.ErrConflict) {
+			t.Errorf("%s identifier retry: %v", name, err)
+		}
 	}
 	var identifierCount int
-	if err = store.db.QueryRow("SELECT count(*) FROM asset_identifiers WHERE asset_id=?", first.Asset.ID).Scan(&identifierCount); err != nil || identifierCount != 2 {
+	if err = store.db.QueryRow("SELECT count(*) FROM asset_identifiers WHERE asset_id=?", first.Asset.ID).Scan(&identifierCount); err != nil || identifierCount != 1 {
 		t.Fatalf("identifier retry count=%d err=%v", identifierCount, err)
 	}
 	conflict := testInvestment("position", second.ID)
@@ -282,8 +288,8 @@ func TestNormalizedAssetClassTriggersRejectAliases(t *testing.T) {
 	cat := newAssetCategory(t, store, "normalized-class")
 	execSQL(t, store.db, `INSERT INTO assets(id,asset_class,name,currency) VALUES(1,' '||char(9)||'cDb'||char(13)||' ','Padded CDB','BRL')`)
 
-	if _, err := store.db.Exec(`INSERT INTO investments(investment_code,asset_id,category_id,state,valuation_method) VALUES('missing-contract',1,?,'ABERTO','MANUAL')`, cat.ID); err == nil {
-		t.Fatal("ASCII-padded lowercase CDB without contract accepted")
+	if _, err := store.db.Exec(`INSERT INTO investments(investment_code,asset_id,category_id,state,valuation_method) VALUES('missing-contract',1,?,'ABERTO','ESTIMATIVA')`, cat.ID); err == nil {
+		t.Fatal("ASCII-padded lowercase CDB estimate without contract accepted")
 	}
 	if _, err := store.db.Exec(`INSERT INTO investments(id,investment_code,asset_id,category_id,state,valuation_method,contract_id) VALUES(10,'wrong-method',1,?,'ABERTO','COTACAO',11)`, cat.ID); err == nil {
 		t.Fatal("ASCII-padded lowercase CDB with quote method accepted")
@@ -311,8 +317,8 @@ func TestDeferredFixedIncomeContractAndMissingLinkRejected(t *testing.T) {
 	cat := newAssetCategory(t, store, "deferred")
 	execSQL(t, store.db, `INSERT INTO assets(asset_class,name,currency) VALUES('CDB','Direct CDB','BRL')`)
 	assetID := int64(1)
-	if _, err := store.db.Exec(`INSERT INTO investments(investment_code,asset_id,category_id,state,valuation_method,contract_id) VALUES('absent-contract',?,?,'ABERTO','MANUAL',NULL)`, assetID, cat.ID); err == nil {
-		t.Fatal("CDB without contract ID accepted")
+	if _, err := store.db.Exec(`INSERT INTO investments(investment_code,asset_id,category_id,state,valuation_method,contract_id) VALUES('absent-contract',?,?,'ABERTO','ESTIMATIVA',NULL)`, assetID, cat.ID); err == nil {
+		t.Fatal("CDB estimate without contract ID accepted")
 	}
 	tx, err := store.db.BeginTx(context.Background(), nil)
 	if err != nil {

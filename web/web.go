@@ -60,6 +60,9 @@ type InvestmentPageData struct {
 	Form                         InvestmentFormView
 	Current                      *InvestmentView
 	Notice                       string
+	LookupCode                   string
+	LegacyCDBRatesWithNUL        []int64
+	InvestmentDrafts             []InvestmentDraftView
 	Classes, Indexers, RateUnits []string
 }
 type InvestmentView struct {
@@ -71,14 +74,30 @@ type InvestmentView struct {
 	Contract                                                                            *ContractView
 	Movements                                                                           []MovementView
 	AuditMovements                                                                      []MovementAuditView
+	MovementDrafts                                                                      []MovementDraftView
 	MovementForm                                                                        MovementFormView
 	MovementError                                                                       string
+	CreationCategory                                                                    *CreationCategoryView
+	CDBRevision                                                                         *CDBRevisionView
+}
+type CreationCategoryView struct {
+	Unknown                                                         bool
+	OriginalCategoryID                                              int64
+	Entries                                                         []CreationCategoryEntryView
+	NextVersion                                                     int64
+	Submitted                                                       bool
+	SubmittedVersion, SubmittedCategoryID, SubmittedEvidence, Error string
+}
+type CreationCategoryEntryView struct {
+	Version, CategoryID  int64
+	Evidence, RecordedAt string
 }
 type MovementAuditView struct {
 	ID       int64
 	Canceled bool
 }
 type MovementFormView struct {
+	DraftVersion                                                                         int64
 	Source, ExternalID, Type, EffectiveDate, Order, Quantity, UnitPrice, Gross, Currency string
 	Fees, TaxWithheld, NegotiationDate, SettlementDate, Notes                            string
 }
@@ -89,8 +108,24 @@ type MovementView struct {
 	Order                                                                    int64
 	Quantity, UnitPrice, Gross, Fees, TaxWithheld, Currency, Notes           string
 }
+type CDBRevisionView struct {
+	Entries                        []CDBRevisionEntryView
+	NextVersion                    int64
+	Version, Reason, Origin, Error string
+	Terms                          ContractView
+	OriginalInvalid                bool
+}
+type CDBRevisionEntryView struct {
+	Version                    int64
+	Terms                      ContractView
+	Reason, Origin, RecordedAt string
+}
 type ContractView struct {
 	Issuer, ContractedOn, Maturity, Indexer, Rate, RateUnit, Convention, CustomIndexer string
+}
+type MovementDraftView struct{ Identity, RecordedAt string }
+type InvestmentDraftView struct {
+	Identity, Name, Class, RecordedAt string
 }
 type InvestmentFormView struct {
 	Code, Class, Name, Currency, LocationCountry, IssuerCountry, Exchange, Symbol, CNPJ   string
@@ -98,6 +133,7 @@ type InvestmentFormView struct {
 	Issuer, ContractedOn, Maturity, Indexer, Rate, RateUnit, Convention, CustomIndexer    string
 	Errors                                                                                map[string]string
 	GeneralError                                                                          string
+	DraftVersion                                                                          int64
 }
 
 type NavigationView struct {

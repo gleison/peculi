@@ -8,8 +8,9 @@ import (
 )
 
 var (
-	ErrInvalidInvestment = errors.New("invalid investment")
-	ErrArchivedCategory  = errors.New("category is archived")
+	ErrInvalidInvestment       = errors.New("invalid investment")
+	ErrArchivedCategory        = errors.New("category is archived")
+	ErrUnknownCreationCategory = errors.New("original investment category is unknown")
 )
 
 type InvestmentRepository interface {
@@ -96,6 +97,8 @@ func investmentError(err error) error {
 		return context.DeadlineExceeded
 	case errors.Is(err, ErrNotFound):
 		return ErrNotFound
+	case errors.Is(err, ErrUnknownCreationCategory):
+		return ErrUnknownCreationCategory
 	case errors.Is(err, ErrConflict):
 		return ErrConflict
 	case errors.Is(err, ErrArchivedCategory):

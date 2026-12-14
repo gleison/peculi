@@ -34,6 +34,36 @@ func (r *investments) Create(ctx context.Context, candidate domain.Investment) (
 		return domain.Investment{}, storageError(err)
 	}
 	defer tx.Rollback()
+	confirmed, err := checkDraftConfirmation(ctx, tx, "investment", strings.TrimPrefix(candidate.Code, "investment-"))
+	if err != nil {
+		return domain.Investment{}, err
+	}
+	old, findErr := findInvestmentByCode(ctx, tx, candidate.Code)
+	if findErr == nil {
+		matches, err := sameCreationFacts(ctx, tx, old, candidate)
+		if err != nil {
+			return domain.Investment{}, err
+		}
+		if !matches {
+			return domain.Investment{}, app.ErrConflict
+		}
+		if err = appendIdentifiers(ctx, tx, old.Asset.ID, candidate.Asset.Identifiers); err != nil {
+			return domain.Investment{}, storageError(err)
+		}
+		if err = recordDraftConfirmation(ctx, tx, confirmed, old.ID); err != nil {
+			return domain.Investment{}, err
+		}
+		if err = tx.Commit(); err != nil {
+			return domain.Investment{}, storageError(err)
+		}
+		return old, nil
+	}
+	if !errors.Is(findErr, app.ErrNotFound) {
+		return domain.Investment{}, findErr
+	}
+	if candidate.Contract != nil && candidate.Contract.Indexer == domain.IndexerOutroManual && candidate.Contract.RateUnit != "" && candidate.Contract.RateUnit != domain.RateUnitAnnualPercent && candidate.Contract.RateUnit != domain.RateUnitAnnualSpreadPercent {
+		return domain.Investment{}, app.ErrInvalidInvestment
+	}
 	var archived bool
 	if err = tx.QueryRowContext(ctx, "SELECT archived FROM categories WHERE id=?", candidate.CategoryID).Scan(&archived); err != nil {
 		return domain.Investment{}, storageError(err)
@@ -41,33 +71,23 @@ func (r *investments) Create(ctx context.Context, candidate domain.Investment) (
 	if archived {
 		return domain.Investment{}, app.ErrArchivedCategory
 	}
-	if candidate.Asset.Class == domain.AssetCDB {
-		old, findErr := findInvestmentByCode(ctx, tx, candidate.Code)
-		if findErr == nil {
-			if !sameInvestmentFacts(old, candidate) {
-				return domain.Investment{}, app.ErrConflict
-			}
-			if err = appendIdentifiers(ctx, tx, old.Asset.ID, candidate.Asset.Identifiers); err != nil {
-				return domain.Investment{}, storageError(err)
-			}
-			if err = tx.Commit(); err != nil {
-				return domain.Investment{}, storageError(err)
-			}
-			return old, nil
-		}
-		if !errors.Is(findErr, app.ErrNotFound) {
-			return domain.Investment{}, findErr
-		}
-	} else {
+	if candidate.Asset.Class != domain.AssetCDB {
 		oldAsset, findErr := findCanonicalAsset(ctx, tx, candidate.Asset)
 		if findErr == nil {
 			old, investErr := findInvestmentByAsset(ctx, tx, oldAsset.ID)
 			if investErr == nil {
-				if !sameInvestmentFacts(old, candidate) {
+				matches, err := sameCreationFacts(ctx, tx, old, candidate)
+				if err != nil {
+					return domain.Investment{}, err
+				}
+				if !matches {
 					return domain.Investment{}, app.ErrConflict
 				}
 				if err = appendIdentifiers(ctx, tx, old.Asset.ID, candidate.Asset.Identifiers); err != nil {
 					return domain.Investment{}, storageError(err)
+				}
+				if err = recordDraftConfirmation(ctx, tx, confirmed, old.ID); err != nil {
+					return domain.Investment{}, err
 				}
 				if err = tx.Commit(); err != nil {
 					return domain.Investment{}, storageError(err)
@@ -93,7 +113,8 @@ func (r *investments) Create(ctx context.Context, candidate domain.Investment) (
 		return domain.Investment{}, storageError(err)
 	}
 	contractID := int64(0)
-	if candidate.Contract != nil {
+	partialTerms := candidate.Contract != nil && candidate.Contract.Kind == domain.AssetCDB && candidate.Contract.Validate(domain.AssetCDB) != nil
+	if candidate.Contract != nil && !partialTerms {
 		contractID, err = nextID(ctx, tx, "contracts")
 		if err != nil {
 			return domain.Investment{}, storageError(err)
@@ -107,10 +128,19 @@ func (r *investments) Create(ctx context.Context, candidate domain.Investment) (
 	if err != nil {
 		return domain.Investment{}, storageError(err)
 	}
-	if candidate.Contract != nil {
+	if partialTerms {
+		c := candidate.Contract
+		_, err = tx.ExecContext(ctx, `INSERT INTO manual_cdb_terms(investment_id,issuer,contracted_on,maturity,indexer,rate_input_text,rate_unit,convention,custom_indexer) VALUES (?,NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''),NULLIF(?,''))`, investmentID, c.Issuer, string(c.ContractedOn), string(c.Maturity), string(c.Indexer), string(c.Rate), string(c.RateUnit), c.Convention, c.CustomIndexer)
+		if err != nil {
+			return domain.Investment{}, storageError(err)
+		}
+	} else if candidate.Contract != nil {
 		if err = insertContract(ctx, tx, contractID, investmentID, assetID, *candidate.Contract); err != nil {
 			return domain.Investment{}, storageError(err)
 		}
+	}
+	if err = recordDraftConfirmation(ctx, tx, confirmed, investmentID); err != nil {
+		return domain.Investment{}, err
 	}
 	if err = tx.Commit(); err != nil {
 		return domain.Investment{}, storageError(err)
@@ -235,8 +265,54 @@ func sameContract(a, b *domain.Contract) bool {
 	cmp, err := x.Cmp(y)
 	return err == nil && cmp == 0
 }
+func sameIdentifiers(a, b []domain.ExternalIdentifier) bool {
+	keys := func(ids []domain.ExternalIdentifier) map[domain.ExternalIdentifier]bool {
+		result := make(map[domain.ExternalIdentifier]bool, len(ids))
+		for _, id := range ids {
+			result[domain.ExternalIdentifier{Scheme: domain.NormalizeIdentifierScheme(id.Scheme), Value: domain.NormalizeIdentifierValue(id.Value)}] = true
+		}
+		return result
+	}
+	left, right := keys(a), keys(b)
+	if len(left) != len(right) {
+		return false
+	}
+	for id := range left {
+		if !right[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func sameCreationFacts(ctx context.Context, tx *sql.Tx, old, candidate domain.Investment) (bool, error) {
+	var original sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT category_id FROM investment_creation_categories WHERE investment_id=?`, old.ID).Scan(&original)
+	if err != nil {
+		return false, storageError(err)
+	}
+	if !original.Valid {
+		err = tx.QueryRowContext(ctx, `SELECT category_id FROM creation_category_revisions WHERE investment_id=? ORDER BY version DESC LIMIT 1`, old.ID).Scan(&original)
+		if errors.Is(err, sql.ErrNoRows) {
+			err = tx.QueryRowContext(ctx, `SELECT category_id FROM investment_creation_category_reconciliations WHERE investment_id=?`, old.ID).Scan(&original)
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, storageError(err)
+		}
+	}
+	if !original.Valid {
+		old.CategoryID = candidate.CategoryID
+		if sameInvestmentFacts(old, candidate) {
+			return false, app.ErrUnknownCreationCategory
+		}
+		return false, nil
+	}
+	old.CategoryID = original.Int64
+	return sameInvestmentFacts(old, candidate), nil
+}
+
 func sameInvestmentFacts(old, candidate domain.Investment) bool {
-	return old.Code == candidate.Code && old.CategoryID == candidate.CategoryID && old.State == candidate.State && old.Method == candidate.Method && sameAssetFacts(old.Asset, candidate.Asset) && sameContract(old.Contract, candidate.Contract)
+	return old.Code == candidate.Code && old.CategoryID == candidate.CategoryID && old.State == candidate.State && old.Method == candidate.Method && sameAssetFacts(old.Asset, candidate.Asset) && sameIdentifiers(old.Asset.Identifiers, candidate.Asset.Identifiers) && sameContract(old.Contract, candidate.Contract)
 }
 
 func insertContract(ctx context.Context, tx *sql.Tx, id, investmentID, assetID int64, c domain.Contract) error {
@@ -262,7 +338,11 @@ func insertContract(ctx context.Context, tx *sql.Tx, id, investmentID, assetID i
 func canonicalDecimal(value string) string {
 	left, right, ok := strings.Cut(value, ".")
 	if !ok {
-		return strings.TrimLeft(left, "0")
+		left = strings.TrimLeft(left, "0")
+		if left == "" {
+			return "0"
+		}
+		return left
 	}
 	left = strings.TrimLeft(left, "0")
 	if left == "" {
@@ -329,6 +409,15 @@ func loadInvestment(ctx context.Context, tx assetQueryer, id int64) (domain.Inve
 			return domain.Investment{}, err
 		}
 		i.Contract = &c
+	} else if i.Asset.Class == domain.AssetCDB {
+		var issuer, contracted, maturity, indexer, rate, unit, convention, custom sql.NullString
+		err = tx.QueryRowContext(ctx, `SELECT issuer,contracted_on,maturity,indexer,rate_input_text,rate_unit,convention,custom_indexer FROM manual_cdb_terms WHERE investment_id=?`, id).Scan(&issuer, &contracted, &maturity, &indexer, &rate, &unit, &convention, &custom)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return domain.Investment{}, storageError(err)
+		}
+		if err == nil {
+			i.Contract = &domain.Contract{Kind: domain.AssetCDB, Issuer: issuer.String, ContractedOn: domain.CivilDate(contracted.String), Maturity: domain.CivilDate(maturity.String), Indexer: domain.CDBIndexer(indexer.String), Rate: domain.Rate(rate.String), RateUnit: domain.RateUnit(unit.String), Convention: convention.String, CustomIndexer: custom.String}
+		}
 	}
 	return i, nil
 }
