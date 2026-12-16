@@ -183,6 +183,12 @@ func (r *movementStore) ReviseMovement(ctx context.Context, revision domain.Move
 		}
 		return app.ErrInvalidMovement
 	}
+	if err = validateIncomeSequence(ctx, tx, original.InvestmentID, nil, updated); err != nil {
+		return err
+	}
+	if err = validatePurchaseLinks(ctx, tx, candidate, revision.Action == "CANCELLATION"); err != nil {
+		return err
+	}
 	args := movementArgs(candidate)
 	var prev any
 	if previous != 0 {

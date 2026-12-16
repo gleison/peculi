@@ -186,6 +186,9 @@ func (r *movementStore) CreateMovementWithOrigin(ctx context.Context, candidate 
 		return domain.Movement{}, e
 	}
 	items = append(items, candidate)
+	if e = validateIncomeSequence(ctx, tx, candidate.InvestmentID, nil, items); e != nil {
+		return domain.Movement{}, e
+	}
 	zero := domain.DecimalForZero()
 	if _, e = domain.ApplyMovements(zero, currency, items); e != nil {
 		if errors.Is(e, domain.ErrShortPosition) {
