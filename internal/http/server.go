@@ -18,6 +18,14 @@ import (
 
 // A nil entropy reader selects crypto/rand.Reader.
 func NewHandler(cfg config.Config, entropy io.Reader, categories app.CategoryService, investmentService app.InvestmentService, movementServices ...app.MovementService) (http.Handler, error) {
+	return newHandler(cfg, entropy, categories, investmentService, nil, movementServices...)
+}
+
+func NewHandlerWithIncome(cfg config.Config, entropy io.Reader, categories app.CategoryService, investments app.InvestmentService, income app.IncomeService, movements app.MovementService) (http.Handler, error) {
+	return newHandler(cfg, entropy, categories, investments, income, movements)
+}
+
+func newHandler(cfg config.Config, entropy io.Reader, categories app.CategoryService, investmentService app.InvestmentService, income app.IncomeService, movementServices ...app.MovementService) (http.Handler, error) {
 	if cfg.Authority() == "" {
 		return nil, errors.New("invalid configuration")
 	}
@@ -29,7 +37,11 @@ func NewHandler(cfg config.Config, entropy io.Reader, categories app.CategorySer
 	if err != nil {
 		return nil, err
 	}
-	return security.wrap(routesWithServices(page, categories, investmentService, movementServices...)), nil
+	base := routesWithServices(page, categories, investmentService, movementServices...)
+	if income != nil && investmentService != nil {
+		base = incomeRoutes(base, investmentService, income)
+	}
+	return security.wrap(base), nil
 }
 
 type pageRenderer interface {

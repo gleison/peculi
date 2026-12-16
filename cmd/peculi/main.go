@@ -45,7 +45,8 @@ func run(ctx context.Context, lookup func(string) (string, bool)) (result error)
 	}()
 	investmentService := app.NewInvestmentService(store.Investments())
 	movementService := app.NewMovementService(store.Movements(), store.Investments())
-	handler, err := localhttp.NewHandler(cfg, nil, app.NewCategoryService(store.Categories()), investmentService, movementService)
+	incomeService := app.NewIncomeService(store.Incomes())
+	handler, err := localhttp.NewHandlerWithIncome(cfg, nil, app.NewCategoryService(store.Categories()), investmentService, incomeService, movementService)
 	if err != nil {
 		return errors.New("HTTP initialization failed")
 	}

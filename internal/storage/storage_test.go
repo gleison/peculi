@@ -113,7 +113,7 @@ func TestGeneratedColumnVersionGate(t *testing.T) {
 
 func TestNewDatabaseAndUpgrade(t *testing.T) {
 	store := openTestStore(t)
-	assertCount(t, store.db, "schema_migrations", 21)
+	assertCount(t, store.db, "schema_migrations", 24)
 	assertCount(t, store.db, "categories", 0)
 	assertCount(t, store.db, "category_goals", 0)
 	db := rawTestDB(t)
@@ -128,7 +128,7 @@ func TestNewDatabaseAndUpgrade(t *testing.T) {
 	if err := migrate(context.Background(), db, migrations); err != nil {
 		t.Fatal(err)
 	}
-	assertCount(t, db, "schema_migrations", 21)
+	assertCount(t, db, "schema_migrations", 24)
 	var code, name, currency, total, date string
 	var archived bool
 	if err := db.QueryRow(`SELECT c.code,c.name,c.archived,g.total,g.currency,g.target_date FROM categories c JOIN category_goals g ON g.category_id=c.id WHERE c.id=7`).Scan(&code, &name, &archived, &total, &currency, &date); err != nil || code != "original" || name != "Preserved" || !archived || total != "123.45" || currency != "USD" || date != "2030-04-05" {
@@ -338,7 +338,7 @@ func TestConcurrentOpenMigrateAndWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	assertCount(t, store.db, "schema_migrations", 21)
+	assertCount(t, store.db, "schema_migrations", 24)
 	assertCount(t, store.db, "categories", 12)
 }
 
@@ -389,7 +389,7 @@ func TestConcurrentProcesses(t *testing.T) {
 	}
 	defer store.Close()
 	assertCount(t, store.db, "categories", 4)
-	assertCount(t, store.db, "schema_migrations", 21)
+	assertCount(t, store.db, "schema_migrations", 24)
 }
 
 func TestFileSecurityAndEncodedFilename(t *testing.T) {
